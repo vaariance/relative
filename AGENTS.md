@@ -2562,3 +2562,13 @@ another agent needs to know.
   - **Joel:** production `/markets` took 233 s on 9 Nov before this deploy; the API answered each call in about 2 s.
   - **Vercel:** `COX_API_URL`, `EPOCHS_ENABLED` and `NEXT_PUBLIC_PRIVY_APP_ID` are set for Production only, so a preview build needs them passed in.
 - **Refs:** commits `13dc78b`, `8ff802e`.
+
+### 2026-11-21 · Joel (Claude Code) · Joel's servers shut down at Peter's request
+
+- **Area:** Cloud Run `cox-app-api-live`, `cox-app-api`, `eox-signer`; dev VM services `cox-app-api-live`, `cox-app-api`, `eox-evidence-api`.
+- **What:** Peter asked for the app to be shut down. Nothing was deleted.
+  - **Cloud Run:** all three services now accept only internal traffic, so `api`, `fixture-api` and `signer.getrelative.trade` and the Cloud Run addresses answer 404 from outside. `cox-app-api-live` has minimum instances 0. Images, settings, secrets, Firestore and buckets are unchanged.
+  - **VM:** the three API services are stopped and disabled. The VM itself still runs.
+  - **Not touched (Peter's):** `cox-publisher` was already stopped (failed); `cox-publisher-preview` and the backup timers still run.
+  - **Web:** <https://getrelative.trade/markets> now returns HTTP 500, since the API is closed (Godwin's site).
+- **Rules for agents:** To turn back on: `gcloud run services update <service> --ingress all` for each (and `--min-instances 1` for `cox-app-api-live`), then `sudo systemctl enable --now cox-app-api-live cox-app-api eox-evidence-api` on the VM. Check the publication archive covers the chain before restarting the live API.
