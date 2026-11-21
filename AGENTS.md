@@ -2581,3 +2581,8 @@ another agent needs to know.
   - **Kept:** the Cloud Run services (internal only), buckets, Firestore and KMS keys.
 - **Rules for agents:** Turning the Cloud Run services back on now needs their images rebuilt (`apps/app-api/Dockerfile`, signer) into a new `eox` repository first. Start the VM with `gcloud compute instances start eox-dev --zone europe-west1-b`.
 - **Open:** Remaining monthly cost: the 50 GB disk, the reserved IP while the VM is stopped, bucket storage and KMS key versions.
+
+### 2026-11-21 · Joel (Claude Code) · VM static IP released
+
+- **What:** At Joel's request, the reserved IP `relative-dev-vm` (`104.155.21.77`) is released and the stopped `eox-dev` has no external address. Supersedes the "static IP kept" line in Joel's 2026-11-21 "Costs cut after the shutdown" entry. `vm.getrelative.trade` now points at an address we no longer own.
+- **Rules for agents:** Before starting the VM again, add an external address (`gcloud compute instances add-access-config eox-dev --zone europe-west1-b`) or it cannot reach Pyth, Solana or Cloud Storage; SSH still works through IAP. Update or remove the `vm.getrelative.trade` DNS record.
