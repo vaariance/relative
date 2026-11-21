@@ -2572,3 +2572,12 @@ another agent needs to know.
   - **Not touched (Peter's):** `cox-publisher` was already stopped (failed); `cox-publisher-preview` and the backup timers still run.
   - **Web:** <https://getrelative.trade/markets> now returns HTTP 500, since the API is closed (Godwin's site).
 - **Rules for agents:** To turn back on: `gcloud run services update <service> --ingress all` for each (and `--min-instances 1` for `cox-app-api-live`), then `sudo systemctl enable --now cox-app-api-live cox-app-api eox-evidence-api` on the VM. Check the publication archive covers the chain before restarting the live API.
+
+### 2026-11-21 · Joel (Claude Code) · Costs cut after the shutdown
+
+- **What:** Corrects the turn-back-on steps in Joel's 2026-11-21 "Joel's servers shut down at Peter's request" entry. At Joel's request, to cut cost:
+  - **VM:** `eox-dev` in `europe-west1-b` is stopped, which also stops Peter's preview exporter and backup timers. Its 50 GB disk and the static IP `relative-dev-vm` are kept.
+  - **Deleted:** the old stopped `eox-dev` in `us-central1-a` with its disk, the snapshot `eox-dev-move-20261010`, and the whole Artifact Registry repository `eox` (every `cox-app-api` and `signer` image).
+  - **Kept:** the Cloud Run services (internal only), buckets, Firestore and KMS keys.
+- **Rules for agents:** Turning the Cloud Run services back on now needs their images rebuilt (`apps/app-api/Dockerfile`, signer) into a new `eox` repository first. Start the VM with `gcloud compute instances start eox-dev --zone europe-west1-b`.
+- **Open:** Remaining monthly cost: the 50 GB disk, the reserved IP while the VM is stopped, bucket storage and KMS key versions.
