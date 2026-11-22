@@ -2586,3 +2586,9 @@ another agent needs to know.
 
 - **What:** At Joel's request, the reserved IP `relative-dev-vm` (`104.155.21.77`) is released and the stopped `eox-dev` has no external address. Supersedes the "static IP kept" line in Joel's 2026-11-21 "Costs cut after the shutdown" entry. `vm.getrelative.trade` now points at an address we no longer own.
 - **Rules for agents:** Before starting the VM again, add an external address (`gcloud compute instances add-access-config eox-dev --zone europe-west1-b`) or it cannot reach Pyth, Solana or Cloud Storage; SSH still works through IAP. Update or remove the `vm.getrelative.trade` DNS record.
+
+### 2026-11-22 · Joel (Claude Code) · Google Cloud project shut down
+
+- **What:** Peter asked for everything to be deleted, his own services included, so nothing costs money. At Joel's request the whole GCP project `colosseum-eox` is shut down (`gcloud projects delete`, state `DELETE_REQUESTED`). Billing stops at once. This removes the stopped VM `eox-dev` and its disk (database and publisher state), the Cloud Run services, all four buckets (publication history, API history, database backups, build uploads), both Firestore databases, the 7 secrets and the KMS key ring `eox-signing-dev`. Supersedes the "kept" items in Joel's 2026-11-21 shutdown, cost-cut and IP entries.
+- **Rules for agents:** It can be restored with `gcloud projects undelete colosseum-eox` until about 2026-12-22; after that it is gone for good. Nothing in this repository was deleted.
+- **Open:** Outside Google Cloud and not touched: Peter's Cloudflare Worker `relative-service-gateway` and the `getrelative.trade` DNS records, the Alchemy plan, and Godwin's Vercel project `cox-web`.
