@@ -2,11 +2,8 @@
   "name": "@cox/methodology",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
-  "exports": "./src/index.ts",
   "scripts": {
-    "test": "node --test test/*.test.ts",
-    "fixtures": "node src/fixtures.ts"
-  },
-  "engines": { "node": ">=24" }
+    "test": "cargo test --locked --manifest-path rust/Cargo.toml",
+    "build": "cargo check --locked --manifest-path rust/Cargo.toml"
+  }
 }

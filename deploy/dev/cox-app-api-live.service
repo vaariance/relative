@@ -1,5 +1,5 @@
 [Unit]
-Description=COX app API (live source over the devnet cox program, pool 1)
+Description=COX app API (live source over the devnet cox program, Basic pool 2 and Epoch config 2)
 After=network-online.target
 Wants=network-online.target
 
@@ -12,10 +12,15 @@ Environment=APP_API_HOST=127.0.0.1
 Environment=APP_API_PORT=8791
 Environment=APP_API_SOURCE=cox-live
 Environment=COX_NETWORK=solana-devnet
-Environment=COX_POOL_ID=1
+Environment=COX_POOL_ID=3
+Environment=COX_POLL_MS=1000
+Environment=COX_EPOCH_CONFIG=GrCCt9M2JC3MRWwwTPpGCfi6ts57dBy2uDbCuXGjaPhs
+Environment=COX_PUBLICATION_ARCHIVE_GCS=gs://colosseum-cox-publication-archives-dev/pool-3/history/
+Environment=COX_PREVIEW_GCS=gs://colosseum-cox-publication-archives-dev/pool-3/preview/
+Environment=COX_CHAIN_CHANGES_GCS=gs://colosseum-cox-publication-archives-dev/pool-3/chain-changes/
 Environment=COX_RPC_URLS=https://api.devnet.solana.com
-Environment=APP_API_STATE_DIR=/opt/eox/state/cox-app-api-live
-Environment=COX_PUBLICATION_ARCHIVE_GCS=gs://colosseum-cox-publication-archives-dev/pool-1/history/
+Environment=APP_API_STATE_DIR=/opt/eox/state/cox-app-api-live-pool-3
+Environment=COX_FAUCET_FORWARD_URL=https://api.getrelative.trade
 EnvironmentFile=-/opt/eox/cox-app-api-live.env
 ExecStart=/opt/eox/runtime/node-v24.21.0-linux-x64/bin/node --import /opt/eox/app/apps/app-api/node_modules/tsx/dist/loader.mjs src/main.ts
 Restart=on-failure

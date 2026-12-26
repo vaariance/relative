@@ -1,0 +1,30 @@
+{
+  "rule": [
+    {
+      "action": {
+        "type": "Delete"
+      },
+      "condition": {
+        "age": 7,
+        "matchesPrefix": [
+          "pool-2/preview/",
+          "pool-2/chain-changes/",
+          "pool-3/preview/",
+          "pool-3/chain-changes/"
+        ]
+      }
+    },
+    {
+      "action": {
+        "type": "Delete"
+      },
+      "condition": {
+        "age": 7,
+        "matchesPrefix": [
+          "basic-2/native/manifests/",
+          "pool-3/native/manifests/"
+        ]
+      }
+    }
+  ]
+}

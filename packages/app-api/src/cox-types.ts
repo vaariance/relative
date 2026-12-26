@@ -8,6 +8,8 @@ export const COX_TRANSFER_RULE = "COX/TRANSFER/MVP-0";
 export const BATCH_SECONDS = 60;
 export const ARCHIVE_DEADLINE_SECONDS = 30;
 export const ACCEPTANCE_DEADLINE_SECONDS = 55;
+export const ADAPTIVE_INTERVAL_SECONDS = 1;
+export const ADAPTIVE_ACCEPTANCE_DEADLINE_SECONDS = 5;
 export const MAX_TRADE_AGE_MINUTES = 30;
 export const DELAYED_AFTER_MISSED_CUTOFFS = 3;
 export const HALTED_AFTER_MISSED_CUTOFFS = 60;
@@ -19,8 +21,26 @@ export type Scaled = string;
 export type BaseUnits = string;
 export type UnitQuanta = string;
 export type ClassId = string;
-export type PriceVenue = "kraken" | "coinbase" | "bybit";
-export type FallbackStep = 1 | 2 | 3 | 4;
+export type PriceVenue = "kraken" | "coinbase" | "bybit" | "pyth";
+export type FallbackStep = 0 | 1 | 2 | 3 | 4;
+export type PoolMode = "minute" | "adaptive";
+export type TradingGate = "open" | "paused" | "not-initialized" | "before-opening" | "retired" | "preparing" | "archived" | "unavailable";
+
+export type MarketLifecycle = "preparing" | "active" | "archived";
+
+export interface TradingStatus {
+  open: boolean;
+  gate: TradingGate;
+  lifecycle: MarketLifecycle;
+  opensAt: UnixSeconds | null;
+}
+
+export interface MarketGeneration {
+  id: string;
+  assetRegistry: string;
+  epochConfig: string | null;
+  key: string | null;
+}
 
 export interface Methodology {
   digest: string | null;
@@ -37,9 +57,15 @@ export interface CoxDeployment {
   poolAddress: string | null;
   collateralMint: string | null;
   collateralDecimals: number | null;
+  secondaryCollateralMint: string | null;
   testCollateral: true;
   transferRule: typeof COX_TRANSFER_RULE;
   methodology: Methodology;
+  mode: PoolMode;
+  publicationIntervalSeconds: number;
+  tradingOpensAt: UnixSeconds | null;
+  cryptoClass: number | null;
+  generation: MarketGeneration | null;
   fixtureSource: string | null;
 }
 
@@ -191,6 +217,15 @@ export interface CoxStatus {
   reconciliation: VaultReconciliation | null;
   fees: FeeStatus | null;
   currentBatch: Batch | null;
+  trading: TradingStatus;
+  chain?: ChainReadStatus;
+}
+
+export interface ChainReadStatus {
+  readAt: UnixSeconds | null;
+  slot: number | null;
+  feed: "healthy" | "unhealthy" | "polling";
+  methodology?: { digest: string; adoption: "current" | "rejected"; reason: string | null };
 }
 
 export interface VaultReconciliation {
@@ -259,10 +294,101 @@ export interface WalletPortfolioEvent {
   portfolio: Portfolio | null;
 }
 
+export const PREVIEW_SCHEMA = "relative.preview/v1";
+
+export interface PreviewAsset {
+  classId: number;
+  assetId: string;
+  priceE8: string;
+  reference: string;
+}
+
+export interface PreviewProjectionClass {
+  classId: number;
+  backing: BaseUnits;
+  units: UnitQuanta;
+}
+
+export interface PreviewProjection {
+  sequence: number;
+  stateDigest: string;
+  publicationTimestamp: UnixSeconds;
+  addedResidual: BaseUnits;
+  classes: PreviewProjectionClass[];
+}
+
+export interface PreviewRecord {
+  schema: typeof PREVIEW_SCHEMA;
+  status: "estimate";
+  timestamp: UnixSeconds;
+  network: string;
+  program: string;
+  pool: string;
+  methodologyDigest: string;
+  universeDigest: string;
+  benchmark: string;
+  assets: PreviewAsset[];
+  cryptoClass: number;
+  cryptoReference: string;
+  scales: { price: number | string; reference: number | string; collateral: number | string };
+  basicProjection: PreviewProjection | null;
+  chainChange?: ChainChangeMetadata;
+}
+
+export interface ChainChangeMetadata {
+  schema: "relative.chain-change/v1";
+  generation: string;
+  revision: string;
+  observedSlot: number;
+  commitment: "confirmed";
+  streamHealthy: boolean;
+}
+
+export interface Preview {
+  record: PreviewRecord;
+  ageSeconds: number;
+  stale: boolean;
+}
+
+export interface PreviewHistoryPoint {
+  end: UnixSeconds;
+  timestamp: UnixSeconds;
+  benchmark: string;
+  prices: string[];
+  references: string[];
+  assets?: string[];
+}
+
+export interface PreviewHistory {
+  assets: string[];
+  step: number;
+  from: UnixSeconds;
+  to: UnixSeconds;
+  points: PreviewHistoryPoint[];
+}
+
+export interface PreviewPosition {
+  classId: ClassId;
+  units: UnitQuanta;
+  locked: UnitQuanta;
+  estimatedValue: BaseUnits | null;
+}
+
+export interface PreviewPortfolio {
+  owner: string;
+  timestamp: UnixSeconds;
+  stale: boolean;
+  basisSequence: number | null;
+  unavailable: "no-projection" | "basis-mismatch" | null;
+  positions: PreviewPosition[];
+  estimatedValue: BaseUnits | null;
+}
+
 export type CoxStreamEvent =
   | { type: "publication"; data: CoxPublicationEvent }
   | { type: "status"; data: CoxStatus }
-  | { type: "portfolio"; data: WalletPortfolioEvent };
+  | { type: "portfolio"; data: WalletPortfolioEvent }
+  | { type: "preview"; data: Preview };
 
 export interface CoxPublicationPage {
   events: CoxPublicationEvent[];
@@ -278,6 +404,7 @@ export interface CoxApiResponse<T> {
 
 export type CoxErrorCode =
   | "NO_PUBLICATION"
+  | "NO_PREVIEW"
   | "PUBLICATION_NOT_FOUND"
   | "UNKNOWN_ASSET"
   | "UNKNOWN_CLASS"
@@ -288,6 +415,17 @@ export type CoxErrorCode =
   | "TRANSACTION_NOT_FOUND"
   | "RATE_LIMITED"
   | "FEE_CHANGED"
+  | "TRADING_CLOSED"
+  | "UNKNOWN_EPOCH"
+  | "HISTORY_EXPIRED"
+  | "NOT_CONFIGURED"
+  | "FAUCET_DISABLED"
+  | "FAUCET_COOLDOWN"
+  | "FAUCET_LIMITED"
+  | "FAUCET_EMPTY"
+  | "FAUCET_BUSY"
+  | "FAUCET_UNAVAILABLE"
+  | "CHALLENGE_INVALID"
   | "INVALID_REQUEST"
   | "NOT_FOUND"
   | "METHOD_NOT_ALLOWED"
@@ -298,7 +436,7 @@ export interface CoxApiErrorBody {
   error: { code: CoxErrorCode; message: string };
 }
 
-export type TransactionOperation = "deposit" | "switch" | "redeem" | "cancel" | "refund" | "withdraw";
+export type TransactionOperation = "deposit" | "switch" | "redeem" | "cancel" | "refund" | "withdraw" | "epoch-entry" | "epoch-withdraw" | "epoch-refund" | "epoch-prepare" | "epoch-finalize-empty" | "epoch-void" | "prepare-position";
 
 export interface DepositInput {
   owner: string;
@@ -307,6 +445,7 @@ export interface DepositInput {
   minimumUnits: UnitQuanta;
   expiryBatch: number;
   expectedFeeVersion?: string;
+  collateralMint?: string;
 }
 
 export interface SwitchInput {
@@ -328,14 +467,27 @@ export interface RedeemInput {
   expectedFeeVersion?: string;
 }
 
+export interface PreparePositionInput {
+  owner: string;
+}
+
+export interface PositionPreparation {
+  position: string;
+  bytes: string;
+  requiredBytes: string;
+  ready: boolean;
+}
+
 export interface RequestActionInput {
   owner: string;
   requestId: string;
+  collateralMint?: string;
 }
 
 export interface WithdrawInput {
   owner: string;
   amount: BaseUnits;
+  collateralMint?: string;
 }
 
 export type QuoteOperation = "deposit" | "switch" | "redeem";
@@ -393,6 +545,7 @@ export interface UnsignedTransaction {
   minimumUnits: UnitQuanta | null;
   minimumProceeds: BaseUnits | null;
   feeTerms: FeeTerms | null;
+  preparation?: PositionPreparation;
 }
 
 export type SubmissionState = "submitted" | "confirmed" | "finalized" | "failed" | "expired";
@@ -408,13 +561,153 @@ export interface Submission {
   error: string | null;
 }
 
-export function batchFor(now: UnixSeconds, origin: UnixSeconds): Batch {
-  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(origin) || origin % BATCH_SECONDS !== 0) {
-    throw new Error("batch times must be whole seconds with a minute-aligned origin");
+export const EPOCH_SECONDS = 14_400;
+export const EPOCH_BASKET_SIZE = 30;
+
+export type EpochBasketSize = 11 | 30;
+
+export type EpochPhase = "draft" | "open" | "scoring" | "allocating" | "settled" | "voided" | "empty";
+export type EpochLotState = "pending" | "executed" | "scored" | "claimable" | "withdrawn";
+export type EpochRefundReason = "not-executed" | "voided";
+
+export interface EpochConfiguration {
+  program: string;
+  config: string;
+  configId: string;
+  operator: string;
+  collateralMint: string;
+  secondaryCollateralMint: string | null;
+  methodologyDigest: string;
+  originBenchmark: Scaled;
+  maxLots: number;
+  maxEntryPriceAgeSeconds: number;
+  epochSeconds: number;
+  entryFee: { bps: number; cap: BaseUnits };
+  lifecycle: MarketLifecycle;
+  assetRegistry: string | null;
+}
+
+export interface EpochUniverseMember {
+  id: number;
+  assetId: string;
+  originPrice: Scaled;
+}
+
+export interface EpochLedger {
+  pendingGross: BaseUnits;
+  activeNet: BaseUnits;
+  heldFees: BaseUnits;
+  claimable: BaseUnits;
+  committedFees: BaseUnits;
+  residual: BaseUnits;
+  liabilities: BaseUnits;
+  vault: BaseUnits;
+  covered: boolean;
+}
+
+export interface Epoch {
+  address: string;
+  opensAt: UnixSeconds;
+  closesAt: UnixSeconds;
+  phase: EpochPhase;
+  sealed: boolean;
+  entriesOpen: boolean;
+  universe: EpochUniverseMember[];
+  nextNonce: string | null;
+  lots: { executed: number; scored: number; allocated: number } | null;
+  totalWeight: Scaled | null;
+  settlementPot: BaseUnits | null;
+  allZero: boolean | null;
+  closingReferences: { assetId: string; reference: Scaled }[];
+  closingDeadline: UnixSeconds;
+  voidable: boolean;
+  terminal: boolean;
+  ledger: EpochLedger | null;
+  registry: EpochRegistryBinding | null;
+  basketSize?: EpochBasketSize;
+}
+
+export interface EpochRegistryBinding {
+  version: string;
+  universeDigest: string;
+  originBenchmarks: { assetId: string; benchmark: Scaled }[];
+  scale: Scaled;
+}
+
+export interface EpochOverview {
+  configuration: EpochConfiguration;
+  epochs: Epoch[];
+}
+
+export interface EpochLot {
+  address: string;
+  epochOpensAt: UnixSeconds;
+  nonce: string;
+  owner: string;
+  grossStake: BaseUnits;
+  fee: BaseUnits;
+  admittedAt: UnixSeconds;
+  basket: string[];
+  backedAsset: string;
+  execution: { timestamp: UnixSeconds; references: Scaled[] } | null;
+  state: EpochLotState;
+  score: Scaled | null;
+  weight: Scaled | null;
+  claimable: BaseUnits | null;
+  refund: EpochRefundReason | null;
+}
+
+export interface EpochEntryInput {
+  owner: string;
+  opensAt: UnixSeconds;
+  grossStake: BaseUnits;
+  basket: string[];
+  backedAsset: string;
+  collateralMint?: string;
+}
+
+export interface EpochPrepareInput {
+  owner: string;
+}
+
+export interface EpochPreparation {
+  opensAt: UnixSeconds;
+  remainingInstructions: number;
+  transaction: UnsignedTransaction;
+}
+
+export interface EpochFinalizeEmptyInput {
+  owner: string;
+  opensAt: UnixSeconds;
+}
+
+export interface EpochVoidInput {
+  owner: string;
+  opensAt: UnixSeconds;
+}
+
+export interface EpochRefundInput {
+  owner: string;
+  opensAt: UnixSeconds;
+  nonce: string;
+  collateralMint?: string;
+}
+
+export interface EpochWithdrawInput {
+  owner: string;
+  opensAt: UnixSeconds;
+  nonce: string;
+  amount?: BaseUnits;
+  collateralMint?: string;
+}
+
+export function batchFor(now: UnixSeconds, origin: UnixSeconds, interval = BATCH_SECONDS, deadline = ACCEPTANCE_DEADLINE_SECONDS): Batch {
+  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(origin) || !Number.isSafeInteger(interval) || interval < 1 || origin % interval !== 0) {
+    throw new Error("batch times must be whole seconds with an origin aligned to the publication interval");
   }
-  const batch = now < origin ? 0 : Math.floor((now - origin) / BATCH_SECONDS) + 1;
-  const cutoff = origin + batch * BATCH_SECONDS;
-  return { batch, cutoff, acceptanceDeadline: cutoff + ACCEPTANCE_DEADLINE_SECONDS };
+  const batch = now < origin ? 0 : Math.floor((now - origin) / interval) + 1;
+  const cutoff = origin + batch * interval;
+  return { batch, cutoff, acceptanceDeadline: cutoff + deadline };
 }
 
 export function systemState(missedCutoffs: number, paused: boolean, incident: boolean): SystemState {
@@ -423,4 +716,41 @@ export function systemState(missedCutoffs: number, paused: boolean, incident: bo
   if (incident) return "incident";
   if (missedCutoffs >= DELAYED_AFTER_MISSED_CUTOFFS) return "delayed";
   return "fresh";
+}
+
+export type FaucetClaimState = "reserved" | "signed" | "submitted" | "confirmed" | "failed";
+
+export interface FaucetChallenge {
+  challengeId: string;
+  owner: string;
+  message: string;
+  expiresAt: UnixSeconds;
+}
+
+export interface FaucetClaimInput {
+  owner: string;
+  challengeId: string;
+  signature: string;
+}
+
+export interface FaucetClaim {
+  claimId: string;
+  owner: string;
+  state: FaucetClaimState;
+  tokenAmount: BaseUnits;
+  solLamports: string;
+  signature: string | null;
+  createdAt: UnixSeconds;
+  confirmedAt: UnixSeconds | null;
+  failure: string | null;
+}
+
+export interface FaucetStatus {
+  enabled: boolean;
+  owner: string;
+  token: { mint: string; symbol: string; decimals: number; amount: BaseUnits };
+  sol: { amount: string; whenBelow: string };
+  cooldownSeconds: number;
+  nextClaimAt: UnixSeconds | null;
+  claim: FaucetClaim | null;
 }

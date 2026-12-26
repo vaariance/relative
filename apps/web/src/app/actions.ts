@@ -1,6 +1,6 @@
 "use server";
 
-import { CoxApiError, type Portfolio, type Submission, type UnsignedTransaction } from "@eox/app-api";
+import { CoxApiError, type EpochLot, type Portfolio, type Submission, type UnsignedTransaction } from "@eox/app-api";
 import { api } from "@/lib/data";
 import type { Intent, Outcome } from "@/lib/requests";
 
@@ -24,6 +24,13 @@ export async function walletPortfolio(owner: string): Promise<Outcome<Portfolio 
   });
 }
 
+export async function walletEpochLots(owner: string, opensAt: readonly number[]): Promise<Outcome<EpochLot[]>> {
+  return attempt(async () => {
+    const lots = await Promise.all(opensAt.map((at) => api.epochLots(at, owner).then((response) => response.data)));
+    return lots.flat();
+  });
+}
+
 async function feeVersion(): Promise<string | undefined> {
   return (await api.status()).data.fees?.active.version;
 }
@@ -33,7 +40,7 @@ export async function buildTransaction(owner: string, intent: Intent): Promise<O
     switch (intent.operation) {
       case "deposit": {
         const expectedFeeVersion = await feeVersion();
-        return (await api.buildDeposit({ owner, toClass: intent.toClass, amount: intent.amount, minimumUnits: intent.minimumUnits, expiryBatch: intent.expiryBatch, expectedFeeVersion })).data;
+        return (await api.buildDeposit({ owner, toClass: intent.toClass, amount: intent.amount, minimumUnits: intent.minimumUnits, expiryBatch: intent.expiryBatch, expectedFeeVersion, collateralMint: intent.collateralMint })).data;
       }
       case "switch": {
         const expectedFeeVersion = await feeVersion();
@@ -46,9 +53,17 @@ export async function buildTransaction(owner: string, intent: Intent): Promise<O
       case "cancel":
         return (await api.buildCancel({ owner, requestId: intent.requestId })).data;
       case "refund":
-        return (await api.buildRefund({ owner, requestId: intent.requestId })).data;
+        return (await api.buildRefund({ owner, requestId: intent.requestId, collateralMint: intent.collateralMint })).data;
       case "withdraw":
-        return (await api.buildWithdraw({ owner, amount: intent.amount })).data;
+        return (await api.buildWithdraw({ owner, amount: intent.amount, collateralMint: intent.collateralMint })).data;
+      case "epoch-entry":
+        return (await api.buildEpochEntry({ owner, opensAt: intent.opensAt, grossStake: intent.grossStake, basket: intent.basket, backedAsset: intent.backedAsset, collateralMint: intent.collateralMint })).data;
+      case "epoch-withdraw":
+        return (await api.buildEpochWithdraw({ owner, opensAt: intent.opensAt, nonce: intent.nonce, amount: intent.amount, collateralMint: intent.collateralMint })).data;
+      case "epoch-refund":
+        return (await api.buildEpochRefund({ owner, opensAt: intent.opensAt, nonce: intent.nonce, collateralMint: intent.collateralMint })).data;
+      case "epoch-void":
+        return (await api.buildEpochVoid({ owner, opensAt: intent.opensAt })).data;
       default:
         throw new CoxApiError("INVALID_REQUEST", "unknown operation", 0);
     }

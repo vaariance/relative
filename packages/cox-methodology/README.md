@@ -1,56 +1,28 @@
-# COX methodology
+# Relative methodology
 
-`@cox/methodology` defines the asset catalogue, canonical methodology manifest and price/snapshot encodings for COX. It also provides a TypeScript arithmetic specification used to generate cross-language test vectors.
-
-The package runs on Node.js 24 using native TypeScript stripping. It makes no exchange requests, holds no private keys and transfers no collateral.
-
-## Run
-
-From the repository root:
+The native implementation is the `relative-methodology` Rust crate in `rust/`. It exposes inclusion lifecycle rules and canonical commitments, immutable four-hour universe selection, exact-rational Epoch research simulation, and the shared `cox-math` geometric benchmark. The Rust publisher consumes this crate without invoking TypeScript.
 
 ```sh
+pnpm --filter @cox/methodology build
 pnpm --filter @cox/methodology test
-node packages/cox-methodology/src/fixtures.ts
 ```
 
-The second command regenerates fixtures. Tests compare against stored expected bytes without rewriting them. Fixture output paths are resolved relative to the source files.
+Use Rust 1.90 or later for this standalone workspace. The inclusion capacity is 255 underlying assets plus the reserved CRYPTO class, separate from a personal basket's 30 members. The current publisher/contracts still bind a sealed Basic roster of at most 30; library support does not activate dynamic inclusion. Epoch simulation preserves the candidate score, 2-basis-point fee capped at 200,000 six-decimal units ($0.20), all-zero refunds and chart-only sensitivity. Exact research fractions are not a replacement for the contract's bounded arithmetic safeguards.
 
-## Manifest compiler
+## Shared protocol fixtures
 
-`compileManifest(config)` returns `canonical`, `digest`, `assetCount` and `label`. The canonical representation is a UTF-8 JSON tuple hashed with SHA-256. It commits the ordered asset roster, rational equal weights, venue identifiers, fallback and conversion policies, publication timing, runtime identity, test mechanism and arithmetic rules.
+The legacy TypeScript implementation, public exports and fixture generator have been removed. Joel’s API fixture builder now calls the Rust `cox` CLI. The versioned protocol fixtures in `packages/cox/fixtures` remain unchanged and are checked by Rust tests; do not regenerate historical expected values from the implementation being tested.
 
-```ts
-import { compileManifest, DEV_RUNTIME } from "@cox/methodology";
-
-const manifest = compileManifest({
-  version: "example-1",
-  assets: ["BTC", "ETH"],
-  originUnixSeconds: null,
-  runtimeAuthority: DEV_RUNTIME,
-  bybitEnabled: true,
-  feedCheckDigest: null,
-  status: "draft",
-});
+```sh
+cargo run --manifest-path packages/cox/Cargo.toml --locked -p cox-cli -- verify-vectors packages/cox/fixtures/vectors.json
 ```
 
-A draft may omit the origin and feed-report digest. A sealed manifest requires both. The origin must be a positive UTC minute boundary; assets must appear in canonical catalogue order. Changing any committed field produces a different digest. Sealing validates representation, not the truth of the feed report or a deployment's readiness.
+Canonical adaptive methodology preparation lives in the native publisher. Legacy minute-policy manifests and wire commitments remain historical protocol identities; removing their generator does not redefine existing sealed data.
 
-## Prices and wire encoding
+Price-only instruments represent `tokenMint` as `null`; no mint is fabricated for an index feed. Minted asset/universe commitments retain their V1 domains, while null-mint identities use V2 domains. Activation requires the exact scheduled second; missing its qualifying signed capture requires an explicitly new schedule. Existing assets retain permanent references and class identities across transitions.
 
-| Function | Purpose |
-| --- | --- |
-| `exactUsd(value)` | Admit a positive USD decimal exactly at scale `10^8`, bounded by `u64` |
-| `bybitUsd(close, conversion)` | Multiply exact decimal inputs and round their USD conversion under the named policy |
-| `priceBytes(price)` | Encode a validated price under `COX/PRICE/V1` |
-| `snapshotBytes(cutoff, prices, roster)` | Encode the ordered price digests under `COX/SNAPSHOT/V1` |
-| `sha256(bytes)` | Return a lowercase hexadecimal SHA-256 digest |
+Transition requests explicitly version the CRYPTO reservation: `relative.inclusion-request/v1` retains legacy class 30; `relative.inclusion-request/v2` reserves fresh class 0 and permits underlying class 30. The native successor validator binds that request version to the canonical predecessor universe schema. Preparation commitments still include the entire request; legacy commitment bytes remain unchanged. Neither version permits rebinding existing classes, feeds or permanent origins.
 
-`exactUsd` rejects scientific notation, excess decimal places and zero. `priceBytes` checks venue/step combinations, candle alignment and permitted trade age. `snapshotBytes` checks canonical order, roster completeness and cutoff-relative candle times. These checks do not authenticate a venue or establish that fallback attempts actually occurred.
+Admission evidence limits `sourceAuthority` to 256 UTF-8 bytes. Oversized identities are rejected without truncation or normalization; source documents remain separately bound by their digests.
 
-Reference values use scale `10^12`. Monetary and fixed-point inputs remain `bigint` or decimal strings; do not convert them through JavaScript floating-point numbers.
-
-## Arithmetic specification and compatibility
-
-`src/vectors.ts` implements the reference arithmetic with checked signed-`i128` boundaries and assumes valid reserved requests and ledger inputs. The [Rust engine](../cox/README.md) executes the mechanism and adds storage, capacity and custody enforcement. Independent verification implementations should derive their calculations from the specification rather than reuse this oracle.
-
-The [mechanism specification](../cox/SPEC.md) and [shared fixtures](../cox/fixtures/vectors.json) define the interoperable encoding. The one-minute schedule includes a snapshot acceptance bound of cutoff +55 seconds; this is not a trade completion deadline. The compiled manifest explicitly records asynchronous execution with no fill deadline and a one-minute operating capacity target.
+The native inclusion request reader is bounded at 4 MiB; approved/execution journals are bounded at 16 MiB. Capacity verification includes a signed 254-to-255 transition with 64-byte stable IDs, 16-byte symbols, mint bindings and maximum-length authority strings requiring JSON escaping. Large-universe rollout backup configurations must allow 16 MiB per file; the older 1 MiB limit is insufficient for the execution journal.

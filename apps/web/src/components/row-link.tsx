@@ -7,6 +7,7 @@ export function RowLink({ href, className = "", children }: { href: string; clas
   const router = useRouter();
   return (
     <tr
+      onMouseEnter={() => router.prefetch(href)}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest("a, button")) return;
         if (event.metaKey || event.ctrlKey) window.open(href, "_blank");

@@ -4,20 +4,26 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev --webpack --port 3100",
+    "dev": "next dev --port 3100",
     "build": "next build --webpack",
     "start": "next start --port 3100",
-    "test": "vitest run"
+    "test": "vitest run",
+    "logos:ids": "node --env-file-if-exists=.env.local scripts/coingecko-ids.ts"
   },
   "dependencies": {
     "@eox/app-api": "workspace:*",
+    "@privy-io/react-auth": "3.47.0",
+    "@solana-program/memo": "0.10.0",
+    "@solana-program/system": "0.10.0",
+    "@solana-program/token": "0.9.0",
+    "@solana/kit": "5.5.1",
     "@solana/wallet-adapter-base": "^0.9.28",
     "@solana/wallet-adapter-react": "^0.15.40",
     "@solana/web3.js": "^1.99.0",
     "@stylexjs/stylex": "0.19.1",
     "bs58": "^6.0.0",
     "lucide-react": "^1.54.0",
-    "next": "^16.4.0",
+    "next": "^16.4.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },

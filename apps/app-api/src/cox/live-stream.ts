@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CoxPublicationEvent, CoxStatus, Portfolio, Publication, WalletPortfolioEvent } from "@eox/app-api";
+import type { PreviewFeed } from "./preview.js";
+import { replay } from "./replay.js";
 import type { CoxSource } from "./source.js";
 
 const HEARTBEAT_MS = 15_000;
@@ -7,6 +9,7 @@ const RETRY_MS = 3_000;
 
 export interface CoxLiveStreamOptions {
   source: CoxSource;
+  preview?: PreviewFeed | null;
   now: () => number;
   statusMs?: number;
   portfolioMs?: number;
@@ -46,6 +49,8 @@ export class CoxLiveStream {
   private signature: string | null = null;
   private timers: NodeJS.Timeout[] = [];
   private unsubscribe: (() => void) | null = null;
+  private unsubscribePreview: (() => void) | null = null;
+  private unsubscribeRefresh: (() => void) | null = null;
 
   constructor(private readonly options: CoxLiveStreamOptions) {}
 
@@ -79,10 +84,12 @@ export class CoxLiveStream {
     const status = this.status ?? (await this.options.source.status(now));
     if (!this.status) this.remember(status);
     connection.send("status", status);
-    const history = await this.options.source.publications(now);
+    const history = from === null ? [(await this.options.source.latest(now))].filter((p): p is Publication => p !== null) : await replay(this.options.source, now, from);
     const live = connection.pending ?? [];
     connection.pending = null;
     for (const publication of [...history, ...live]) this.publication(connection, publication);
+    const preview = this.options.preview?.latest(this.options.now());
+    if (preview) connection.send("preview", preview);
     if (wallet !== null) {
       const watch = this.wallets.get(wallet)!;
       if (watch.current !== undefined) connection.send("portfolio", JSON.parse(watch.current) as WalletPortfolioEvent);
@@ -95,6 +102,10 @@ export class CoxLiveStream {
     this.timers = [];
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.unsubscribePreview?.();
+    this.unsubscribePreview = null;
+    this.unsubscribeRefresh?.();
+    this.unsubscribeRefresh = null;
   }
 
   get size(): number {
@@ -133,15 +144,28 @@ export class CoxLiveStream {
     this.unsubscribe = this.options.source.onPublication((publication) => {
       for (const connection of this.connections) this.publication(connection, publication);
       void this.checkStatus();
-      for (const wallet of this.wallets.keys()) void this.refresh(wallet);
+      if (!this.options.source.onChainRefresh) for (const wallet of this.wallets.keys()) void this.refresh(wallet);
     });
+    this.unsubscribePreview =
+      this.options.preview?.onPreview((preview) => {
+        for (const connection of this.connections) if (!connection.pending) connection.send("preview", preview);
+      }) ?? null;
     const statusTimer = setInterval(() => void this.checkStatus(), this.options.statusMs ?? 5_000);
+    statusTimer.unref();
+    this.timers = [statusTimer];
+    const onRefresh = this.options.source.onChainRefresh?.bind(this.options.source);
+    if (onRefresh) {
+      this.unsubscribeRefresh = onRefresh(() => {
+        void this.checkStatus();
+        for (const wallet of this.wallets.keys()) void this.refresh(wallet);
+      });
+      return;
+    }
     const portfolioTimer = setInterval(() => {
       for (const wallet of this.wallets.keys()) void this.refresh(wallet);
     }, this.options.portfolioMs ?? 15_000);
-    statusTimer.unref();
     portfolioTimer.unref();
-    this.timers = [statusTimer, portfolioTimer];
+    this.timers.push(portfolioTimer);
   }
 
   private publication(connection: Connection, publication: Publication): void {

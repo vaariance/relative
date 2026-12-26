@@ -1,21 +1,23 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import anchor from "@coral-xyz/anchor";
 import { CoxInstructions, decodeState, discriminator } from "@cox/client";
 import type { AddressInfo } from "node:net";
-import { Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type AccountInfo, type Connection } from "@solana/web3.js";
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type AccountInfo, type Connection } from "@solana/web3.js";
 import { createCoxApiClient, type Publication, type UnsignedTransaction } from "@eox/app-api";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChainChangeFeed } from "../src/cox/chain-changes.js";
 import { loadProgram } from "../src/cox/chain.js";
-import { LiveCoxSource } from "../src/cox/live-source.js";
+import { LiveCoxSource, PoolMethodologyRejected } from "../src/cox/live-source.js";
 import { directorySource, gcsSource, PublicationArchive, PublicationArchiveMissing } from "../src/cox/publication-archive.js";
-import { PublicationLog } from "../src/cox/publication-log.js";
+import { directorySegments, PublicationHistory } from "../src/cox/publication-history.js";
+import { FileSubmissionStore } from "../src/cox/submission-store.js";
 import { createCoxApiServer } from "../src/cox/server.js";
 import { CoxSubmissions } from "../src/cox/submissions.js";
-import { associatedTokenAddress, CoxTransactions, FeeChangedError } from "../src/cox/transactions.js";
+import { associatedTokenAddress, CoxTransactions, FeeChangedError, NothingToDoError } from "../src/cox/transactions.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const idlPath = join(root, "packages", "cox", "idl", "cox.json");
@@ -42,6 +44,9 @@ class FixtureConnection {
   simulationError: string | null = null;
   returnData: { programId: string; data: [string, "base64"] } | null = null;
   status: { slot: number; confirmationStatus: string; err: unknown } | null = null;
+  slots: number[] = [];
+  viewReads = 0;
+  programReads = 0;
 
   async getLatestBlockhash() {
     return { blockhash: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", lastValidBlockHeight: 4242 };
@@ -74,10 +79,12 @@ class FixtureConnection {
   }
 
   async getMultipleAccountsInfoAndContext(keys: PublicKey[]) {
-    return { context: { slot: 1 }, value: keys.map((k) => this.accounts.get(k.toBase58()) ?? null) };
+    this.viewReads += 1;
+    return { context: { slot: this.slots.shift() ?? 1 }, value: keys.map((k) => this.accounts.get(k.toBase58()) ?? null) };
   }
 
   async getProgramAccounts(programId: PublicKey, config: { filters: { memcmp: { offset: number; bytes: string } }[] }) {
+    this.programReads += 1;
     return [...this.accounts.entries()]
       .filter(([, info]) => info.owner.equals(programId))
       .filter(([, info]) => config.filters.every(({ memcmp }) => {
@@ -126,9 +133,14 @@ let dir = "";
 let connection: FixtureConnection;
 let ledger = 0n;
 
-function open(logPath = join(dir, "publications.jsonl"), poolId = 0n) {
+function open(path = join(dir, "publications.jsonl"), poolId = 0n) {
   const program = loadProgram(connection as unknown as Connection, idlPath);
-  return LiveCoxSource.open({ connection: connection as unknown as Connection, program, poolId, network: "solana-devnet", logPath });
+  return LiveCoxSource.open({ connection: connection as unknown as Connection, program, poolId, network: "solana-devnet", history: { path, store: directorySegments(join(dir, "segments")) } });
+}
+
+async function seed(...entries: Publication[]): Promise<void> {
+  const history = await PublicationHistory.open({ path: join(dir, "publications.jsonl"), store: directorySegments(join(dir, "segments")), identity: { program: fixture.programAddress, pool: POOL } });
+  for (const entry of entries) await history.append(entry);
 }
 
 beforeEach(() => {
@@ -162,7 +174,7 @@ describe("live COX source on the compiled-program account fixtures", () => {
   });
 
   it("indexes the next finalized publication after the durable log and links it to its predecessor", async () => {
-    new PublicationLog(join(dir, "publications.jsonl"), { program: fixture.programAddress, pool: POOL }).append(originEntry());
+    await seed(originEntry());
     const source = await open();
     const seen: Publication[] = [];
     source.onPublication((p) => seen.push(p));
@@ -195,7 +207,7 @@ describe("live COX source on the compiled-program account fixtures", () => {
   });
 
   it("reports an incident when the vault holds less than the ledger", async () => {
-    new PublicationLog(join(dir, "publications.jsonl"), { program: fixture.programAddress, pool: POOL }).append(originEntry());
+    await seed(originEntry());
     connection.set(VAULT, TOKEN_PROGRAM, tokenAccount(MINT, ledger - 1n));
     const source = await open();
     await source.tick();
@@ -205,7 +217,7 @@ describe("live COX source on the compiled-program account fixtures", () => {
   it("refuses a publication that does not follow the logged predecessor", async () => {
     const wrong = originEntry();
     wrong.identity.stateDigest = "00".repeat(32);
-    new PublicationLog(join(dir, "publications.jsonl"), { program: fixture.programAddress, pool: POOL }).append(wrong);
+    await seed(wrong);
     const source = await open();
     await expect(source.tick()).rejects.toThrow("PublicationPredecessorMismatch");
     expect(await source.publications()).toHaveLength(1);
@@ -226,25 +238,123 @@ describe("live COX source on the compiled-program account fixtures", () => {
   });
 });
 
+describe("dynamic request classes", () => {
+  it("keeps its view and rejects a pool that moves to a methodology it cannot read", async () => {
+    await seed(originEntry());
+    const source = await open();
+    await source.tick();
+    const program = loadProgram(connection as unknown as Connection, idlPath);
+    const coder = program.coder.accounts as anchor.BorshAccountsCoder;
+    const pool = coder.decode("pool", connection.accounts.get(POOL)!.data);
+    const layout = (coder as unknown as { accountLayouts: Map<string, { layout: { encode(value: object, buffer: Buffer): number } }> }).accountLayouts.get("pool")!;
+    const body = Buffer.alloc(65_536);
+    const length = layout.layout.encode({ ...pool, methodology: Keypair.generate().publicKey }, body);
+    const data = Buffer.alloc(connection.accounts.get(POOL)!.data.length);
+    Buffer.concat([coder.accountDiscriminator("pool"), body.subarray(0, length)]).copy(data);
+    connection.set(POOL, program.programId, data);
+    await expect(source.tick()).rejects.toThrow();
+    expect(source.manifest.digest).toBe(MANIFEST);
+  });
+
+  it("reads a schema 3 request's classes from its 16-bit ids, with 65535 as no class", async () => {
+    const program = loadProgram(connection as unknown as Connection, idlPath);
+    const coder = program.coder.accounts as anchor.BorshAccountsCoder;
+    const current = coder.decode("request", connection.accounts.get(REQUEST)!.data);
+    const encoded = await coder.encode("request", { ...current, schemaVersion: 3, fromId: 65535, toId: 1 });
+    const data = Buffer.alloc(connection.accounts.get(REQUEST)!.data.length);
+    encoded.copy(data);
+    connection.set(REQUEST, program.programId, data);
+    const source = await open();
+    const portfolio = await source.portfolio(OWNER);
+    expect(portfolio!.requests[0]).toMatchObject({ requestId: REQUEST, fromClass: null, toClass: "ETH" });
+  });
+});
+
+describe("change-driven chain reads", () => {
+  it("reads only when the change feed signals, waits for finality and caches wallets until the next change", async () => {
+    let signal: (slot: number | null) => void = () => undefined;
+    let healthy = true;
+    const changes = {
+      onChange: (listener: (slot: number | null) => void) => {
+        signal = listener;
+        return () => undefined;
+      },
+      state: () => ({ healthy, revision: "1", observedAt: 1 }),
+    } as unknown as ChainChangeFeed;
+    await seed(originEntry());
+    const program = loadProgram(connection as unknown as Connection, idlPath);
+    const source = await LiveCoxSource.open({
+      connection: connection as unknown as Connection, program, poolId: 0n, network: "solana-devnet",
+      history: { path: join(dir, "publications.jsonl"), store: directorySegments(join(dir, "segments")) }, changes, finalityWaitMs: 5, safetyMs: 3_600_000, now: () => 1_792_700_000_000,
+    });
+    let refreshed = 0;
+    source.onChainRefresh!(() => (refreshed += 1));
+    connection.viewReads = 0;
+    source.start();
+    await vi.waitFor(() => expect(refreshed).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(connection.viewReads).toBe(1);
+    expect((await source.status(1_792_700_000)).chain).toMatchObject({ readAt: 1_792_700_000, slot: 1, feed: "healthy", methodology: { adoption: "current" } });
+
+    connection.programReads = 0;
+    await Promise.all([source.portfolio(OWNER), source.portfolio(OWNER)]);
+    await source.portfolio(OWNER);
+    expect(connection.programReads).toBe(1);
+
+    connection.slots = [5, 5, 12];
+    signal(10);
+    await vi.waitFor(() => expect(refreshed).toBe(2));
+    expect(connection.viewReads).toBe(4);
+    await source.portfolio(OWNER);
+    expect(connection.programReads).toBe(2);
+
+    healthy = false;
+    expect((await source.status(1_792_700_000)).chain?.feed).toBe("unhealthy");
+    source.stop();
+  });
+});
+
 describe("transaction rate limit", () => {
-  it("limits POSTs per client using the address the proxy appended last", async () => {
+  async function limited(options: { gatewaySecret?: string }) {
     const source = await open();
     const program = loadProgram(connection as unknown as Connection, idlPath);
     const transactions = new CoxTransactions({ connection: connection as unknown as Connection, program, poolId: 0n, pool: source.poolAddress, vault: source.vaultAddress, mint: source.collateralMint, origin: source.manifest.origin, classes: source.classes });
-    const submissions = new CoxSubmissions({ connection: connection as unknown as Connection, programId: program.programId, path: join(dir, "submissions.json"), feeVersion: async () => 0n });
-    const server = createCoxApiServer({ source, transactions, submissions, postLimit: { perMinute: 2, trustForwardedFor: true } });
+    const submissions = new CoxSubmissions({ connection: connection as unknown as Connection, programId: program.programId, store: new FileSubmissionStore(join(dir, "submissions.json")), feeVersion: async () => 0n });
+    const server = createCoxApiServer({ source, transactions, submissions, postLimit: { perMinute: 2, trustForwardedFor: true }, ...options });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/transactions/withdraw`;
-    const post = (forwarded: string) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": forwarded }, body: JSON.stringify({ owner: "bad" }) });
+    const post = (forwarded: string, gateway?: string) =>
+      fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": forwarded, ...(gateway ? { "x-relative-gateway": gateway } : {}) }, body: JSON.stringify({ owner: "bad" }) });
+    return { server, url, post };
+  }
+
+  it("limits POSTs per visitor, the first address the gateway forwards, not the proxy that appended last", async () => {
+    const { server, url, post } = await limited({});
     try {
       expect((await post("1.1.1.1, 9.9.9.9")).status).toBe(400);
+      expect((await post("1.1.1.1, 8.8.8.8")).status).toBe(400);
+      const blocked = await post("1.1.1.1, 7.7.7.7");
+      expect(blocked.status).toBe(429);
+      expect(blocked.headers.get("retry-after")).toBe("30");
+      expect(((await blocked.json()) as { error: { code: string } }).error.code).toBe("RATE_LIMITED");
       expect((await post("2.2.2.2, 9.9.9.9")).status).toBe(400);
-      const limited = await post("3.3.3.3, 9.9.9.9");
-      expect(limited.status).toBe(429);
-      expect(limited.headers.get("retry-after")).toBe("30");
-      expect(((await limited.json()) as { error: { code: string } }).error.code).toBe("RATE_LIMITED");
-      expect((await post("9.9.9.9, 8.8.8.8")).status).toBe(400);
       expect((await fetch(url.replace("/transactions/withdraw", "/status"))).status).toBe(200);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it("trusts the visitor address only from the gateway once a gateway secret is set", async () => {
+    const secret = "s3cr3t-gateway-value-with-enough-length";
+    const { server, post } = await limited({ gatewaySecret: secret });
+    try {
+      expect((await post("1.1.1.1, 9.9.9.9", secret)).status).toBe(400);
+      expect((await post("1.1.1.1, 8.8.8.8", secret)).status).toBe(400);
+      expect((await post("1.1.1.1, 7.7.7.7", secret)).status).toBe(429);
+      expect((await post("5.5.5.5, 6.6.6.6", "wrong")).status).toBe(400);
+      expect((await post("4.4.4.4, 6.6.6.6")).status).toBe(400);
+      expect((await post("3.3.3.3, 6.6.6.6")).status).toBe(429);
     } finally {
       server.closeAllConnections();
       server.close();
@@ -289,6 +399,38 @@ describe("reusable publication account and the publisher archive", () => {
     await expect(store.read(9n)).rejects.toThrow(PublicationArchiveMissing);
   });
 
+  it("reads publication accounts that grew with the asset list, up to the 256-class size", async () => {
+    const account = Object.values(fixture.accounts).find((a) => a.name === "publication")!;
+    const sized = (sequence: string, length: number) => {
+      const bytes = Buffer.alloc(length);
+      Buffer.from(account.dataHex, "hex").copy(bytes);
+      return archiveRecord({ sequence, accountSha256: createHash("sha256").update(bytes).digest("hex"), accountBase64: bytes.toString("base64") });
+    };
+    for (const length of [16384, 40960]) {
+      const store = archive({ 1: sized("1", length) });
+      expect(Buffer.from((await store.read(1n)).publication.stateDigest).toString("hex")).toBe(STATE_DIGEST);
+    }
+    for (const length of [12288, 49152]) {
+      const store = archive({ 1: sized("1", length) });
+      await expect(store.read(1n)).rejects.toThrow("fails its account hash");
+    }
+  });
+
+  it("keeps confirmed v2 records apart from finalized v1 records and refuses mixed provenance", async () => {
+    const confirmed = { schema: "cox.publication-archive/v2", finalizedSlot: undefined, observedSlot: 88, commitment: "confirmed" };
+    const store = archive({
+      1: archiveRecord(confirmed),
+      2: archiveRecord({ ...confirmed, sequence: "2", commitment: "finalized" }),
+      3: archiveRecord({ ...confirmed, sequence: "3", finalizedSlot: 90 }),
+      4: archiveRecord({ sequence: "4", observedSlot: 91 }),
+      5: archiveRecord({ sequence: "5", schema: "cox.publication-archive/v3" }),
+    });
+    expect(await store.read(1n)).toMatchObject({ slot: 88, finalized: false });
+    for (const sequence of [2n, 3n, 4n, 5n]) await expect(store.read(sequence)).rejects.toThrow("inconsistent commitment provenance");
+    const finalized = archive({ 1: archiveRecord() });
+    expect(await finalized.read(1n)).toMatchObject({ slot: 77, finalized: true });
+  });
+
   it("reads one content-addressed record per sequence from Cloud Storage", async () => {
     const text = JSON.stringify(archiveRecord());
     const digest = createHash("sha256").update(text).digest("hex");
@@ -313,7 +455,7 @@ describe("reusable publication account and the publisher archive", () => {
   });
 
   it("indexes a publication whose batch was already reused, leaving the fixed valuation unknown", async () => {
-    new PublicationLog(join(dir, "publications.jsonl"), { program: fixture.programAddress, pool: POOL }).append(originEntry());
+    await seed(originEntry());
     connection.accounts.delete(BATCH);
     const source = await open();
     await source.tick();
@@ -321,20 +463,6 @@ describe("reusable publication account and the publisher archive", () => {
     expect(latest!.identity).toMatchObject({ sequence: 1, stateDigest: STATE_DIGEST });
     expect(latest!.classes.every((c) => c.fixed === null)).toBe(true);
     expect(latest!.flows).toMatchObject({ acceptedDeposits: null, newPayable: null, transferResidual: null, flowResidual: null, executed: 64 });
-  });
-});
-
-describe("publication log", () => {
-  it("drops a partly written last line and refuses a log from another pool", () => {
-    const path = join(dir, "log.jsonl");
-    new PublicationLog(path, { program: fixture.programAddress, pool: POOL }).append(originEntry());
-    appendFileSync(path, '{"identity":{"seq');
-    const log = new PublicationLog(path, { program: fixture.programAddress, pool: POOL });
-    expect(log.nextSequence).toBe(1);
-    log.append({ ...originEntry(), identity: { ...originEntry().identity, sequence: 1, batch: 2, predecessorBatch: 0 } });
-    expect(new PublicationLog(path, { program: fixture.programAddress, pool: POOL }).all.map((p) => p.identity.batch)).toEqual([0, 2]);
-    expect(() => new PublicationLog(path, { program: fixture.programAddress, pool: VAULT })).toThrow("another program or pool");
-    expect(() => log.append({ ...originEntry(), identity: { ...originEntry().identity, sequence: 3 } })).toThrow("out of order");
   });
 });
 
@@ -348,7 +476,7 @@ describe("unsigned transactions and submission", () => {
     const transactions = new CoxTransactions({
       connection: connection as unknown as Connection, program, poolId: 0n, pool: source.poolAddress, vault: source.vaultAddress, mint: source.collateralMint, origin: source.manifest.origin, classes: source.classes,
     }, () => NOW);
-    const submissions = new CoxSubmissions({ connection: connection as unknown as Connection, programId: program.programId, path: join(dir, "submissions.json"), now: () => NOW, feeVersion: async () => 0n });
+    const submissions = new CoxSubmissions({ connection: connection as unknown as Connection, programId: program.programId, store: new FileSubmissionStore(join(dir, "submissions.json")), now: () => NOW, feeVersion: async () => 0n });
     return { source, program, transactions, submissions };
   }
 
@@ -373,7 +501,7 @@ describe("unsigned transactions and submission", () => {
     const position = PublicKey.findProgramAddressSync([Buffer.from("position"), new PublicKey(POOL).toBuffer(), wallet.publicKey.toBuffer()], program.programId)[0];
     expect(instructions[0]!.accounts).toEqual([
       wallet.publicKey.toBase58(), "9E52kNuxk7bHHuuvvrG13hvRBinvSnPFNFYM9kcPcKEC", POOL, position.toBase58(), request.toBase58(), VAULT,
-      associatedTokenAddress(wallet.publicKey, new PublicKey(MINT)).toBase58(), TOKEN_PROGRAM.toBase58(), SystemProgram.programId.toBase58(),
+      associatedTokenAddress(wallet.publicKey, new PublicKey(MINT)).toBase58(), TOKEN_PROGRAM.toBase58(), SystemProgram.programId.toBase58(), fixture.programAddress,
     ]);
     expect(instructions[0]!.data.subarray(0, 8)).toEqual(discriminator("global", "deposit"));
   });
@@ -416,7 +544,7 @@ describe("unsigned transactions and submission", () => {
     expect(await submissions.get(submission.signature)).toMatchObject({ state: "finalized", slot: 77 });
     expect(await submissions.submit(signed)).toMatchObject({ state: "finalized" });
     expect(connection.sent).toHaveLength(1);
-    const reopened = new CoxSubmissions({ connection: connection as unknown as Connection, programId: new PublicKey(fixture.programAddress), path: join(dir, "submissions.json"), feeVersion: async () => 0n });
+    const reopened = new CoxSubmissions({ connection: connection as unknown as Connection, programId: new PublicKey(fixture.programAddress), store: new FileSubmissionStore(join(dir, "submissions.json")), feeVersion: async () => 0n });
     expect(await reopened.get(submission.signature)).toMatchObject({ state: "finalized", transaction: signed });
     const transfer = SystemProgram.transfer({ fromPubkey: wallet.publicKey, toPubkey: new PublicKey(VAULT), lamports: 1 });
     const foreign = new VersionedTransaction(new TransactionMessage({ payerKey: wallet.publicKey, recentBlockhash: built.recentBlockhash, instructions: [transfer] }).compileToV0Message());
@@ -469,13 +597,11 @@ describe("fee upgrade on the compiled fee-account fixtures", () => {
     connection.set(feeMint, TOKEN_PROGRAM, mintAccount(6));
   });
 
-  function seedLog(): void {
+  async function seedLog(): Promise<void> {
     const program = loadProgram(connection as unknown as Connection, idlPath);
     const publication = program.coder.accounts.decode("publication", connection.accounts.get(PUBLICATION)!.data);
     const previous = decodeState(Buffer.from(publication.statePreimage)).previousState;
-    const log = new PublicationLog(join(dir, "publications.jsonl"), { program: fixture.programAddress, pool: POOL });
-    log.append(originEntry());
-    log.append({ ...originEntry(), identity: { ...originEntry().identity, sequence: 1, batch: 1, predecessorSequence: 0, predecessorBatch: 0, stateDigest: Buffer.from(previous).toString("hex") } });
+    await seed(originEntry(), { ...originEntry(), identity: { ...originEntry().identity, sequence: 1, batch: 1, predecessorSequence: 0, predecessorBatch: 0, stateDigest: Buffer.from(previous).toString("hex") } });
   }
 
   async function services(feeVersion = 1n) {
@@ -484,7 +610,7 @@ describe("fee upgrade on the compiled fee-account fixtures", () => {
     const transactions = new CoxTransactions({
       connection: connection as unknown as Connection, program, poolId: 0n, pool: source.poolAddress, vault: source.vaultAddress, mint: source.collateralMint, origin: source.manifest.origin, classes: source.classes,
     }, () => NOW);
-    const submissions = new CoxSubmissions({ connection: connection as unknown as Connection, programId: program.programId, path: join(dir, "submissions.json"), now: () => NOW, feeVersion: async () => feeVersion });
+    const submissions = new CoxSubmissions({ connection: connection as unknown as Connection, programId: program.programId, store: new FileSubmissionStore(join(dir, "submissions.json")), now: () => NOW, feeVersion: async () => feeVersion });
     return { source, program, transactions, submissions };
   }
 
@@ -497,7 +623,7 @@ describe("fee upgrade on the compiled fee-account fixtures", () => {
   }
 
   it("serves the migrated publication with committed and batch fees and reconciles the vault including committed fees", async () => {
-    seedLog();
+    await seedLog();
     const source = await open();
     await source.tick();
     const latest = (await source.publications()).at(-1)!;
@@ -516,7 +642,7 @@ describe("fee upgrade on the compiled fee-account fixtures", () => {
   });
 
   it("restores a schema 3 publication from the publisher archive after a restart", async () => {
-    seedLog();
+    await seedLog();
     const bytes = connection.accounts.get(PUBLICATION)!.data;
     const program = loadProgram(connection as unknown as Connection, idlPath);
     const stateDigest = Buffer.from(program.coder.accounts.decode("publication", bytes).stateDigest).toString("hex");
@@ -534,7 +660,7 @@ describe("fee upgrade on the compiled fee-account fixtures", () => {
     expect(publication.state.feeState?.fees.toString()).toBe("6200");
     expect(slot).toBe(91);
     connection.accounts.delete(PUBLICATION);
-    const restarted = await LiveCoxSource.open({ connection: connection as unknown as Connection, program, poolId: 0n, network: "solana-devnet", logPath: join(dir, "publications.jsonl"), archive });
+    const restarted = await LiveCoxSource.open({ connection: connection as unknown as Connection, program, poolId: 0n, network: "solana-devnet", history: { path: join(dir, "publications.jsonl"), store: directorySegments(join(dir, "segments")) }, archive });
     connection.set(PUBLICATION, new PublicKey(fixture.programAddress), bytes);
     await restarted.tick();
     expect((await restarted.publications()).map((p) => [p.identity.sequence, p.ledger.fees])).toEqual([[0, "0"], [1, "0"], [2, "6200"]]);
@@ -575,6 +701,52 @@ describe("fee upgrade on the compiled fee-account fixtures", () => {
     await expect(transactions.deposit({ owner, toClass: "ETH", amount: "2500000", minimumUnits: "0", expiryBatch: 10, expectedFeeVersion: "1" })).rejects.toThrow(FeeChangedError);
   });
 
+  it("builds dynamic-pool trades as V2 instructions behind a memory frame, prepares positions and relays them", async () => {
+    const { source, program, submissions } = await services();
+    const context = { connection: connection as unknown as Connection, program, poolId: 0n, pool: source.poolAddress, vault: source.vaultAddress, mint: source.collateralMint, origin: source.manifest.origin, classes: source.classes };
+    const dynamic = new CoxTransactions({ ...context, dynamic: true }, () => NOW);
+    const instructionsOf = (built: UnsignedTransaction) => {
+      const message = VersionedTransaction.deserialize(Buffer.from(built.transaction, "base64")).message;
+      return message.compiledInstructions.map((i) => ({ program: message.staticAccountKeys[i.programIdIndex]!, data: Buffer.from(i.data) }));
+    };
+
+    const deposit = await dynamic.deposit({ owner: wallet.publicKey.toBase58(), toClass: "ETH", amount: "2500000", minimumUnits: "0", expiryBatch: 10, expectedFeeVersion: "1" });
+    const [frame, ...rest] = instructionsOf(deposit);
+    expect(frame!.program.equals(ComputeBudgetProgram.programId)).toBe(true);
+    expect(frame!.data[0]).toBe(1);
+    expect(frame!.data.readUInt32LE(1)).toBe(262144);
+    const request = rest.at(-1)!.data;
+    expect(request.subarray(0, 8)).toEqual(discriminator("global", "deposit_v2"));
+    expect(request.length).toBe(50);
+    expect(request.readUInt16LE(8)).toBe(1);
+    expect(request.readBigUInt64LE(42)).toBe(1n);
+
+    const trades: [string, number, () => Promise<UnsignedTransaction>][] = [
+      ["switch_v2", 60, () => dynamic.switch({ owner: feeOwner, fromClass: "BTC", toClass: "ETH", units: "1000", minimumUnits: "0", expiryBatch: 10, expectedFeeVersion: "1" })],
+      ["redeem_v2", 50, () => dynamic.redeem({ owner: feeOwner, fromClass: "BTC", units: "1000", minimumProceeds: "0", expiryBatch: 10, expectedFeeVersion: "1" })],
+    ];
+    for (const [name, length, call] of trades) {
+      const data = instructionsOf(await call()).at(-1)!.data;
+      expect(data.subarray(0, 8)).toEqual(discriminator("global", name));
+      expect(data.length).toBe(length);
+      expect(data.readBigUInt64LE(length - 8)).toBe(1n);
+    }
+
+    const fresh = await dynamic.preparePosition({ owner: wallet.publicKey.toBase58() });
+    expect(fresh.preparation).toMatchObject({ bytes: "4096", requiredBytes: "4096", ready: true });
+    expect(instructionsOf(fresh).at(-1)!.data.subarray(0, 8)).toEqual(discriminator("global", "initialize_dynamic_position"));
+    await expect(dynamic.preparePosition({ owner: feeOwner })).rejects.toThrow(NothingToDoError);
+    await expect(new CoxTransactions(context, () => NOW).preparePosition({ owner: feeOwner })).rejects.toThrow(NothingToDoError);
+
+    const tx = VersionedTransaction.deserialize(Buffer.from(deposit.transaction, "base64"));
+    tx.sign([wallet]);
+    expect(await submissions.submit(Buffer.from(tx.serialize()).toString("base64"))).toMatchObject({ operation: "deposit", state: "submitted" });
+    const prepared = VersionedTransaction.deserialize(Buffer.from(fresh.transaction, "base64"));
+    prepared.sign([wallet]);
+    expect(await submissions.submit(Buffer.from(prepared.serialize()).toString("base64"))).toMatchObject({ operation: "prepare-position", state: "submitted" });
+    expect(connection.sent).toHaveLength(2);
+  });
+
   it("refuses to relay a trade signed for a fee version the pool no longer has", async () => {
     const { program, transactions } = await services();
     const built = await transactions.deposit({ owner: wallet.publicKey.toBase58(), toClass: "ETH", amount: "2500000", minimumUnits: "0", expiryBatch: 10, expectedFeeVersion: "1" });
@@ -610,7 +782,7 @@ describe("fee upgrade on the compiled fee-account fixtures", () => {
   });
 
   it("matches the committed fee-aware response examples for the web app", async () => {
-    seedLog();
+    await seedLog();
     const { source, program, transactions } = await services();
     await source.tick();
     const holder = Keypair.fromSeed(Buffer.alloc(32, 7)).publicKey.toBase58();
@@ -631,7 +803,7 @@ describe("fee upgrade on the compiled fee-account fixtures", () => {
   });
 
   it("serves quotes over HTTP and answers a changed fee version with FEE_CHANGED", async () => {
-    seedLog();
+    await seedLog();
     const { source, program, transactions, submissions } = await services();
     await source.tick();
     const server = createCoxApiServer({ source, transactions, submissions, now: () => NOW });

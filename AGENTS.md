@@ -907,3 +907,1688 @@ another agent needs to know.
 - **Rules for agents:** No analytics tool is installed; the banner wording is Godwin's decision, not a record of what the site does. Do not add a tracker on the strength of the banner: the Privacy Policy still requires naming the provider and getting permission first.
 - **Open:** Godwin: the Manage panel still says "No tracking, analytics or advertising cookies are used on Relative.", and the Privacy Policy says analytics is not authorised; both now disagree with the banner.
 - **Refs:** commits `41eeab9` and the one before this entry.
+
+### 2026-10-12 · Joel (Claude Code) · Live API concurrency raised; first fee trade verified
+
+- **Area:** Cloud Run `cox-app-api-live`; pool 1 on devnet.
+- **What:** Each open `/v1/stream` connection holds one Cloud Run request slot, and the live API allowed only 80 at once on its single instance. About 80 open pages would have blocked every other request. At Joel's request the live API now accepts 1,000 at once (revision `cox-app-api-live-00006-k46`, same image `253208f`). After the restart it rebuilt history from the archive: publications 0 to 1278 without gaps, status fresh, vault covered.
+- **Fee activation:** version 1 (2 bps, cap 2,000,000) became active at publication 394, the 17:00 UTC cutoff, on 2026-10-11. Publications 391 to 393 were still at version 0.
+- **First fee trade:** wallet `GpgFFekD…nnepN` deposited 5,000,000 into CRYPTO (request `DwPfeuqx…K8c2`, fee version 1). Publication 427 filled it, charging fee 1,000 (2 bps of 5,000,000) and minting 4,999 units for the net 4,999,000. Committed fees went from 0 to 1,000, and the vault (18,998,590) equals active + pending + payable + residual + committed fees. Joel did not see the quote shown before signing, but the receipt matches the formula and the program's quote for the same amount.
+- **Open:** The live API still runs one instance, which can hold at most 500 streams and 200 watched wallets. Scaling beyond that needs edge caching for public reads, shared submission storage, one shared on-chain listener for portfolios and a paid RPC plan. Simultaneous trading at scale is limited by the pool-global request nonce and per-request execution (Peter).
+
+### 2026-10-12 · Joel (Claude Code) · Live API runs on multiple instances
+
+- **Area:** `apps/app-api`; Cloud Run `cox-app-api-live`; bucket `gs://colosseum-cox-app-api-history-dev`; Firestore database `cox-app-api`; dev VM.
+- **What:** Peter approved only the multi-instance step of the scaling plan. Portfolios, quotes and builds still read the chain on every request, and no chain state is copied into a database.
+  - **History:** indexed history is sealed in immutable blocks of 360 publications. Each block is created only if absent, in the bucket for Cloud Run and in `state/history-<pool>` on the VM. An instance starts from the segment listing and the latest block, reads older blocks on demand, and keeps 8 in memory. Memory stays flat as history grows, and new instances start quickly.
+  - **Stream replay:** a stream without a cursor starts at the latest publication. Replay is capped at 1,440 publications.
+  - **Submissions:** submission tracking is in the separate Firestore database `cox-app-api` (collection `coxSubmissionsPool1`, TTL on `expireAt`, 30 days). The API's service account can reach only that database, not the signer's `(default)` database.
+  - **Deployed:** `cox-app-api-live-00007-c8q` at `a7a8636`, 1 to 10 instances, 1,000 concurrent requests each. Also the fixture API `cox-app-api-00004-grk` and the VM.
+  - **Verified:** the VM's full log migrated into 3 segments on first start. Cloud Run rebuilt from the archive and wrote the same 3 segments to the bucket. Publications 0 to 1359 are served without gaps, status is fresh, and Firestore lookups work.
+- **Rules for agents:** Never delete or overwrite history segments; the service account cannot. A VM redeploy restarts the archiver, which costs a few cutoffs and can briefly show `delayed`.
+- **Open:** Scale-out has not been load-tested. Every instance polls the RPC independently, so RPC load grows with the instance count.
+- **Refs:** commits `88b8d8b`..`a7a8636`, `apps/app-api/README.md`.
+
+### 2026-10-12 · Joel (Claude Code) · Live API load test
+
+- **Area:** Cloud Run `cox-app-api-live` (`00007-c8q`, 1 to 10 instances, 1 vCPU, 1,000 concurrent requests each).
+- **What:** At Joel's request, read routes were load-tested from a temporary VM in europe-west1 (`autocannon`), deleted afterwards. Routes that call the RPC (portfolio, quotes, builds) and streams beyond the 8-per-client cap were not tested.
+  - **50 connections on `/v1/status`:** 2,300 requests/s on one instance, p50 11 ms, p99 80 ms, no errors.
+  - **1,000 connections (status, latest publication, assets):** 5,500 requests/s, p50 73 ms, p99 1.3 s, 0.2 % errors. Cloud Run scaled from 1 to 9 instances about 60 s in, and new instances served within about 1 s of starting. All 908 errors were Cloud Run aborts in one 2 s burst before the new instances were ready; none came from the application.
+  - **5,000 connections (the same routes plus `/v1/publications?limit=100`):** the service reached the 10-instance cap. Throughput was 4,600 requests/s, p50 490 ms and p99 15.8 s, with 5 % 429 or 503 from Cloud Run at the cap and 457 timeouts. The 100-publication page (about 1.2 MB a response) used about 870 MB/s of egress and dominated.
+  - **Publishing:** stayed fresh throughout.
+- **Open:** Ways to lift the ceiling, none applied yet: response compression, a minimum of 2 or 3 warm instances, more instances or larger instances, smaller history pages, and the CDN only for immutable history (Peter's condition).
+
+### 2026-10-16 · Godwin (Claude Code) · Web app: Google login through Privy, Buy with USDC, performance-position wording
+
+- **Area:** `apps/web`, `pnpm-lock.yaml`; branch `feat/privy-login`.
+- **What:**
+  - **Login:** with `NEXT_PUBLIC_PRIVY_APP_ID` set, Log in opens Privy (`@privy-io/react-auth` 3.47.0) with Google and Solana wallets. Google users get a Privy Solana wallet created at login. Privy wallets sign with no confirmation window (`showWalletUIs: false`). Unset, the app keeps wallet-adapter. Owner and signing go through `useSigner` in `src/components/signer.tsx`. Privy's Solana entry needs `@solana/kit` 5.5.1 and `@solana-program/{system,token,memo}` under webpack; they are direct dependencies.
+  - **Verified on devnet pool 1:** a Google-created wallet signed a 10 USDC deposit into CRYPTO and a 2 USDC deposit straight into ETH; both went through `/v1/transactions/submit` and filled.
+  - **Buy with USDC:** Godwin decided Buy on asset pages pays with USDC by default, as one deposit into the coin's class; paying with $CRYPTO remains as a switch. Supersedes the rule in Godwin's 2026-10-11 "Web app: swap for CRYPTO, then buy and sell assets with CRYPTO" entry that USDC enters only through the Swap page.
+  - **Wording:** holdings are named performance positions ("BTC performance position", "BTC vs $CRYPTO"). Portfolio request history says Back and Exit and reports "ETH units"; the asset page buttons keep Buy and Sell.
+- **Rules for agents:** The Privy app ID is public; the Privy app secret must never be committed or given a `NEXT_PUBLIC_` name. The Privy app must allow Google, Solana wallets and each site origin. Keep the app API's rule that the user's wallet is the only signer and fee payer; Privy's own gas sponsorship sends transactions itself and would bypass the submit route. Lockfile changes were made with pnpm 10.34.7; pnpm 10.18.3 drops the lockfile's `libc` fields.
+- **Open:** Google users still fund SOL and USDC by hand from the Faucet page; sponsored fees need Joel's builder and submit changes. The Privy app uses Privy's Google credentials, so Google's consent screen names Privy. The Privacy Policy does not yet name Privy (Godwin). Vercel needs `NEXT_PUBLIC_PRIVY_APP_ID` and its origin allowed in Privy before deploying. One-click preset buttons are not built.
+- **Refs:** `apps/web/README.md` (Configuration, Swap, buy and sell).
+
+### 2026-10-16 · Godwin (Claude Code) · Web app: portfolio login prompts open the top-bar login
+
+- **Area:** `apps/web`.
+- **What:** At Godwin's request the Portfolio says "Login to Relative to see your requests", with Login as a highlighted link, and the withdraw button says "Login to withdraw". `openLogin()` in `src/components/signer.tsx` opens whatever the top-bar button opens (Privy, or the wallet list without a Privy app ID). Every `SendButton` is now clickable while logged out and opens login; the other forms still label it "Connect wallet to …".
+- **Rules for agents:** Open login only through `openLogin()`, so every prompt shows the same window as the top bar.
+- **Refs:** `apps/web/src/components/signer.tsx`, `apps/web/src/components/send-button.tsx`.
+### 2026-10-14 · Peter (Codex) · Relative X link in landing footer
+
+- **Area:** `apps/web/src/landing/landing.tsx`.
+- **What:** At Peter's request, added `X · @getrelativ` below the footer's Open app button, linking to `https://x.com/getrelativ` in a new tab with the existing footer-link styling.
+- **Refs:** Public X handle supplied by Peter; no deployment in this change.
+
+### 2026-10-15 · Peter (Codex) · Swap SDK composition research
+
+- **Area:** `packages/cox-client/SWAP-PLAN.md`; implementation unchanged.
+- **What:** Traced one-wallet-transaction DEX funding plus future-publication position entry. Existing deposits accept any current class; SDK lifecycle remains benchmark-only and API submission rejects DEX programs and lookup tables. All 29 client tests and type check pass in an isolated copy using existing dependencies. Peter deferred faster publication and described future epoch pools as separate pools alongside the current one.
+- **Rules for agents:** Direct class entry is not equivalent to minting CRYPTO then switching: fees, rounding and timing differ. Existing deposits take fixed amounts; depositing all variable DEX proceeds needs additional on-chain routing logic. Jupiter v2 Build supports ExactIn only. Preserve the API-owned unsigned transaction and wallet-signing boundary.
+- **Open:** Direct-entry economics, full-output routing proof and intended-network DEX coverage before implementation. No changes to pool accounting or system policy are approved by this research.
+- **Refs:** `packages/cox-client/SWAP-PLAN.md`; current user direction; `product.md` v14 predates the expanded SDK scope.
+
+### 2026-10-16 · Peter (Codex) · Direct-class and full-output SDK entry
+
+- **Area:** `packages/cox-client`, new `packages/cox-router`, `product.md` v15; existing pool program unchanged.
+- **What:** Peter selected direct collateral-to-performance-class entry with one deposit fee and required the full actual DEX output to be queued. Added class quotes/preparation/balances/request lifecycle, a routed-entry builder, a server-side Jupiter Build provider and a separate router that measures collateral increase and invokes the existing deposit ABI. Verification passes: 50 client tests/type check, 8 router host tests and 3 compiled LiteSVM tests, including excess output, existing-balance preservation, rollback and next-publication single-fee fill.
+- **Rules for agents:** Queue the entire observed collateral increase, not the quoted minimum; preserve prior wallet collateral. No intermediate CRYPTO issuance or second switch fee. Keep future-publication eligibility, minimum units, refunds and fee-version protections. Treat compiled controlled-swap tests separately from live Jupiter proof. Faster publication is deferred; future epoch pools coexist with the current pool.
+- **Open:** No router deployment or API/UI activation. Jupiter provider is mainnet-only while the current COX SDK remains devnet-only; require a same-network executable route and explicit composed API integration before claiming the live user journey works. Native SOL must already be wrapped; Token-2022 routes remain unsupported.
+- **Refs:** `packages/cox-client/README.md`, `packages/cox-client/SWAP-PLAN.md`, `packages/cox-router/README.md`, `packages/cox-router/results/verification.json`; supersedes the unresolved direct-entry/full-output choices in the preceding swap research entry.
+
+### 2026-10-18 · Peter (Codex) · Market halt traced to publisher RPC failure
+
+- **Area:** Read-only pool 1 live API and dev VM publisher/archiver diagnosis.
+- **What:** Live API reports latest publication sequence 9756 at cutoff 2026-10-18 06:10 UTC and automatic halted status after 60 missed cutoffs. Publisher remains active but has repeatedly received HTTP 502 `every upstream failed` through `cox-rpc-proxy.variance.space` since the 06:11 minute; its configuration has one RPC URL and no independent publisher fallback. Archiver remains active with current admissible 30-asset snapshots. Direct public devnet `getSlot` from the same VM succeeds. API reports no executing batch and matching vault/ledger (247156989 base units).
+- **Rules for agents:** Distinguish publisher RPC/proxy outage from price-feed failure or a vault shortfall. A running service does not prove successful publication. Do not log authenticated RPC paths.
+- **Open:** Proxy upstream failure cause and recovery; no service configuration, restart, deployment or on-chain state changed in this diagnosis.
+- **Refs:** `apps/cox-publisher/src/config.ts`, `packages/app-api/src/cox-types.ts`, live `/v1/status`, VM service journal.
+
+### 2026-10-20 · Peter (Codex) · SDK-only swap closeout and explicit Express capability
+
+- **Area:** `packages/cox-client`, `packages/cox-router`; existing pool, UI and API unchanged.
+- **What:** Peter limited closeout to SDK/contracts/tests/docs. Added typed direct/Express capability results, explicit Express opt-in, compatible-provider and executable-router checks, and early `SwapExpressUnavailable` errors with reasons. Direct entry needs no router or DEX credentials. Transaction preparation rechecks nonce, fee and plan integrity after composed simulation. Direct configuration is captured; adversarial router coverage expanded. All 56 client tests/type check, 12 host tests and 3 compiled LiteSVM tests pass; rebuilt router binary is unchanged. Source/artifact hashes and the checked closeout record are refreshed.
+- **Rules for agents:** Express remains unavailable on the current devnet deployment: no reviewed router address or compatible live route is verified. Availability is a configuration check, not a guarantee of liquidity, pool readiness or reviewed binary identity. Preserve the mainnet-provider/devnet-pool guard. Controlled swap tests are not live Jupiter evidence. API/UI, dual-collateral support and deployment are separate work; do not add them to this closeout.
+- **Open:** User review and commit approval. No staging, commit or deployment performed; keep this agent-log entry in its own commit and preserve earlier uncommitted entries and unrelated changes.
+- **Refs:** `packages/cox-client/SWAP-PLAN.md`, `packages/cox-client/README.md`, `packages/cox-router/results/verification.json`.
+
+### 2026-10-20 · Peter (Codex) · Shared working branch and swap commit approval
+
+- **Area:** Repository workflow and swap SDK closeout.
+- **What:** Peter approved splitting the reviewed changes into commits, pushing a new branch named `working`, and emailing Godwin with Joel copied. The shared continuation branch is `working`; bring in the latest team main before publishing it.
+- **Rules for agents:** Continue new shared development on `working`, preserve local changes when switching, and keep agent-log commits separate. This approval supersedes the pending commit approval in the preceding SDK-only swap closeout entry. It does not authorise deployment or live Express activation.
+- **Refs:** `packages/cox-client/SWAP-PLAN.md`, `packages/cox-router/results/verification.json`.
+
+### 2026-10-20 · Godwin (Claude Code) · Web app: down page when the app cannot load
+
+- **Area:** `apps/web` (`src/components/down-page.tsx`, `src/app/error.tsx`, `src/app/global-error.tsx`, `src/app/(app)/error.tsx`).
+- **What:** On 2026-10-20 every app page returned Next's default "This page couldn't load" screen. Cloud Run `cox-app-api-live` could not start: its genesis check failed on `cox-rpc-proxy.anyaogupeter601.workers.dev` ("is not on the expected network", `apps/app-api/src/cox/rpc.ts:61`), the process exited before opening its port, and every API request got Google's HTML 500. `(app)/error.tsx` never ran because an `error.tsx` does not catch errors from the `layout.tsx` beside it, and `(app)/layout.tsx` is what fetches status and deployment. At Godwin's request a minimal down page (wordmark, "Temporarily down", "We'll be back in a few minutes", positions safe on chain, Try again reloads) is now shown by a root `error.tsx`, a `global-error.tsx` and `(app)/error.tsx`. Checked locally against the failing live API on desktop and phone widths.
+- **Rules for agents:** Errors thrown in `(app)/layout.tsx` are caught by `src/app/error.tsx`, not `(app)/error.tsx`; keep that root boundary. The down page shows no error detail or digest.
+- **Open:** Joel/Peter: the RPC proxy upstream (likely the same outage as Peter's 2026-10-18 "Market halt traced to publisher RPC failure" entry) and whether the API's start-up genesis check should fail over to the next RPC instead of exiting. Joel: `packages/app-api/src/cox-client.ts` calls `res.json()` on any response, so an HTML 500 surfaces as "Unexpected token '<'" instead of an HTTP status. Not redeployed to Vercel.
+- **Refs:** commit `322af5d`.
+
+### 2026-10-20 · Peter (Codex) · Legacy pool retired and owners paid automatically
+
+- **Area:** `packages/cox`, `packages/cox-client`; devnet pool 1.
+- **What:** Peter approved retirement-only commit `e7beb50`, program upgrade and automatic owner payouts. Deployed executable SHA-256 `453dd32179ea2fad1813138f4c83738c742bfeeb34ff097a76e4d0e9332837ad` matches the isolated committed build. Paused registry, froze sequence 9756 and its existing state digest, retired all four positions and paid 247.077151 official devnet USDC directly to their owner-controlled token accounts. All four payments finalized; final audit slot 513274208 confirms zero active backing, pending principal, owner payables, refundable balances, position units and locks. Vault retains 0.059409 protocol fees plus 0.020429 residual; deployment buffer was consumed.
+- **Rules for agents:** Pool 1 is irreversibly retired (pool schema 3) and registry remains paused. Do not resume its publisher or treat retained publication references as live trading. Preserve historical publications and owner receipts. `pay_retirement` requires no owner signature, pays only the position owner's collateral token account and cannot redirect custody. New Basic/Epoch work remains separate and uncommitted.
+- **Open:** Deployment-record and agent-log updates remain uncommitted; no new pool activation or service rollout occurred. The retirement-only commit is local on `working`.
+- **Refs:** `packages/cox/deploy/deployed-devnet.json`; 68 SDK tests/type check, 34 compiled contract tests and captured-live-account payout rehearsal passed before deployment.
+
+### 2026-10-21 · Peter (Codex) · Native rewrite ownership boundary
+
+- **Area:** Peter-owned protocol publisher, oracle verification, benchmark calculation and settlement workers.
+- **What:** Peter requested a native rewrite for critical server paths and clarified ownership: APIs belong to Joel, web to Godwin, protocol and contracts to Peter. Rust is the selected publisher implementation; existing TypeScript remains a behavioural comparison during migration.
+- **Rules for agents:** Do not rewrite Joel's API/signing service or Godwin's web application under this migration. Proxy retirement may change private RPC configuration using their existing interfaces. Keep the legacy pool retired and its publisher stopped. Do not claim a language change guarantees one-second end-to-end latency; measure calculation, signing, RPC and confirmation separately.
+- **Open:** Native implementation and measured verification; no replacement pool or native service activation.
+
+### 2026-10-21 · Peter (Codex) · Protocol signer scope and direct developer follow-ups
+
+- **Area:** Protocol publisher and `apps/signer`; developer handoffs.
+- **What:** Peter explicitly authorised protocol-required signer changes and instructed the agent to email Joel and Godwin whenever their fixes and pushes are needed, without waiting for immediate replies. This supersedes the signing-service exclusion in the preceding Native rewrite ownership boundary entry; API and web ownership remains unchanged.
+- **Rules for agents:** Keep signing authentication, key separation and instruction restrictions intact. New transaction formats and protocol bindings require explicit configuration; do not broaden live signing permissions automatically. Send concrete integration requests and ask developers to push shared work to `working`.
+- **Open:** Native publisher runtime composition and new protocol signing bindings remain unfinished; no new pool or native-service activation.
+
+### 2026-10-21 · Peter (Codex) · Native publisher entry point and reusable Rust methodology
+
+- **Area:** `apps/cox-publisher/native`, `packages/cox-methodology/rust`, publisher package scripts and service template.
+- **What:** Connected native Pyth verification, independent geometric calculation/history, processed gRPC wakeups, confirmed account reads, bounded Basic/Epoch execution, remote signing and durable transaction recovery. Default publisher commands and service template now select Rust; TypeScript is explicitly retained for legacy comparison. Moved inclusion and exact-rational Epoch research simulation into the reusable `relative-methodology` crate. Verified 53 publisher and 15 methodology Rust tests, 130 publisher and 33 methodology legacy tests, legacy publisher type-check and disabled CLI startup. Read-only Alchemy devnet simulation accepts a 1,790-byte V1 transaction after explicitly setting its loaded-account data budget; zero transactions submitted.
+- **Rules for agents:** A partial port is not a runtime migration: distinguish implemented modules, selected entry points and live deployment. Preserve publisher state and archive-before-overwrite protection. Native archive v2 records are confirmed observations, not finalized evidence. Keep legacy TS methodology until Joel migrates API fixture/provenance imports; Joel was emailed with Godwin copied. Retain shared price feeds and the independent monitor. Native service expects private `native.json` and `native.env`; old minute-publisher configuration is incompatible.
+- **Open:** No commit, new pool deployment or service activation. New protocol signer bindings, larger-pool account discovery/pagination, dynamic inclusion integration and historical Pyth backfill remain separate work. Retired pool 1 remains rejected. Whole-directory deletion is not yet safe; retirement scope is publisher TS implementation, methodology TS protocol implementation after consumer migration, and the protocol RPC-proxy dependency.
+- **Refs:** `apps/cox-publisher/README.md`, `packages/cox-methodology/README.md`; native tests and ignored `.cox/native-transaction-verification.json`.
+
+### 2026-10-21 · Peter (Codex) · Adaptive custody and native recovery verification
+
+- **Area:** `packages/cox`, `packages/cox-client`, `apps/signer`, `apps/cox-publisher/native`, publisher service templates.
+- **What:** Verified default Basic compiled runtime (42 passing, one captured-live test ignored) and devnet dual collateral (45 passing, one ignored). SDK accepts either configured mint against combined reserves, binds the second vault, checks selected-mint liquidity and supports partial refunds without changing original principal. All 78 client tests and TypeScript checks pass. Signer pins optional dual custody and Epoch snapshot closure; 49 tests and type checks pass. Native publisher passes 82 tests, including paged discovery, optional custody ABI and 11 local backup/recovery tests; backup service template now selects Rust.
+- **Rules for agents:** Combined reserves do not guarantee liquidity in each mint. Dual collateral is a default-off devnet feature; never enable it in production. Snapshot rent returns only to the configured operator after references are copied. Native archive v2 remains confirmed provenance. No new protocol was committed, deployed or activated by this verification.
+- **Open:** Truthful adaptive methodology commitment, dynamic inclusion integration, deployment/configuration and actual Cloud Storage backup/IAM verification remain unfinished. Do not treat green local tests as live signer/service integration.
+- **Refs:** `packages/cox-client/README.md`, `apps/signer/README.md`, `apps/cox-publisher/README.md`.
+
+### 2026-10-21 · Peter (Codex) · Activation target postponed twelve hours
+
+- **Area:** New Basic/Epoch rollout timing and developer handoff.
+- **What:** Peter moved the target from 2026-10-22 00:00 UTC to 2026-10-22 12:00 UTC (13:00 Lagos), because Joel is temporarily unavailable. Updated the private activation intent and emailed Joel with Godwin copied.
+- **Rules for agents:** This is an unarmed target. Complete protocol verification and Joel's new-deployment API integration before configuring activation. Godwin's UI deployment remains independent. Legacy pool 1 stays retired and paused; shared work continues on `working`.
+- **Open:** New pools and native service have not been activated.
+
+### 2026-10-21 · Peter (Codex) · Versioned adaptive methodology and cross-pool verification
+
+- **Area:** `packages/cox`, `packages/cox-client`, `apps/signer`, `apps/cox-publisher/native`, Epoch compiled tests.
+- **What:** Added typed canonical adaptive methodology, schema-2 sealing and legacy/schema separation without changing Methodology account layout. Genesis prices must match the sealed origin. Native publisher validates canonical bytes and binds feed IDs, original prices, universe, geometric origin and freshness settings; Basic and Epoch must share the methodology digest. SDK adds the seal builder and schema-2 readers. Three compiled combined tests verify shared-snapshot Basic/Epoch execution, snapshot rent recovery and rollback when either pool fails late.
+- **Rules for agents:** Legacy JSON/minute policy is schema 1; adaptive canonical policy is typed Borsh schema 2. Sealed policy is a commitment, not an on-chain Pyth/formula proof. Preserve permanent origins separately from scheduled admission. Combined compiled runtime success is not live V1 transport or remote-signer evidence.
+- **Open:** Release remains uncommitted and undeployed; live signer bindings, V1 end-to-end and API integration remain readiness requirements.
+- **Refs:** `apps/cox-publisher/README.md`, `packages/cox-client/README.md`; final verification: 46 default Basic and 49 dual Basic compiled tests (one captured-live test ignored in each), 79 client tests, 52 signer tests, 91 native tests, 14 Epoch compiled tests including 3 cross-pool tests. Client/signer type checks pass.
+
+### 2026-10-21 · Peter (Codex) · Immutable inclusion and methodology preparation
+
+- **Area:** Rust methodology transition module and native preparation commands.
+- **What:** Added strict create-only `prepare-inclusion` and `prepare-methodology` commands. Inclusion artifacts bind universe lineage, explicit asset/feed mappings, retained permanent references and outstanding activation blockers. Methodology artifacts produce actual canonical bytes, digest, PDA and seal/admission arguments. Native benchmark supports 256 assets; methodology has 17 passing tests.
+- **Rules for agents:** Preparation does not activate assets or authenticate operator-supplied historical references. Current Basic runtime remains limited to 30 assets. Dynamic Basic roster, Epoch snapshot staging, verified activation price capture and runtime transition integration remain outstanding; do not claim live continuous inclusion is complete.
+- **Refs:** `apps/cox-publisher/README.md`, `packages/cox-methodology/rust/src/transition.rs`.
+
+### 2026-10-21 · Peter (Codex) · Deployable Epoch identity and guarded infrastructure preparation
+
+- **Area:** `packages/cox-epoch`, native Dockerfile, `deploy/dev/native-publisher-release.py`.
+- **What:** Read-only devnet check found the earlier Epoch placeholder undeployed and without a local program key. Generated a separate ignored mode-0600 program key and updated the declared identity, IDL and public prepared deployment record to `4RRBbmzExtPDMYNUgCaetfz3wNYkF2mrAYKZVY4iXz2w`. Rebuilt both Epoch variants and reran all 14 compiled tests. Added source-only committed-release staging, reviewed artifact hashes, pinned Linux build inputs and disabled/unarmed devnet preflight; four infrastructure tests pass. New read-only native feed probe verified 30 Pyth signatures/prices, whole-second alignment and Alchemy gRPC with zero submitted transactions.
+- **Rules for agents:** Program identity generation does not deploy a program. Operator keys remain in KMS. Never stage secrets or claim hash integrity proves source-build provenance. Docker daemon was unavailable; Linux release build and live backup/remote-signer rollout are unverified. Target remains 2026-10-22 12:00 UTC, unarmed. Joel received endpoints and the existing Secret Manager reference only; Peter declined emailing live API keys.
+- **Open:** Commit approval, committed Linux build, contract/service deployments, explicit signing bindings and live end-to-end/recovery verification.
+- **Refs:** `packages/cox-epoch/deploy/devnet.json`, `deploy/dev/README.md`; Epoch single SHA-256 `f53f3f29c5e795a8f1d1af73aab474283f0da4282de790cb5e108b73542fd3a7`, dual `b6dd486b206f4038daab1bc3a6696cffc3f40ad389e8b9b15eec797a5a20f6d7`.
+
+### 2026-10-21 · Peter (Codex) · Approved checkpoint pushed and devnet programs deployed
+
+- **Area:** Shared `working` branch, Basic/Epoch deployment records and native infrastructure.
+- **What:** Peter approved scoped commits. Created seven, rebased onto the team branch while preserving Godwin's append-only log/web changes, and pushed through `5f1e382c6bb23301110e12872beab5d826bbf0d5`. Rebuilt committed dual artifacts and deployed Basic upgrade `675c77dc7ef4822c099fdccf8bf83cbf8259b81713388dbe2431512711cc92ee` plus separate Epoch `b6dd486b206f4038daab1bc3a6696cffc3f40ad389e8b9b15eec797a5a20f6d7`. Finalized executable bytes, zero allocation padding and separate upgrade authorities match. Retired pool 1 and registry bytes are unchanged. No new pools initialized or activation armed.
+- **Rules for agents:** Retirement commit `e7beb50` was already represented remotely by `7846c57`; rebase correctly skipped the duplicate patch. Verify genesis using the exact CLI connection before broadcasting; incomplete CLI YAML can silently fall back to defaults. Keep upgrade/program keys distinct from the KMS operator. `devnet-collateral` is explicitly enabled only for this devnet release.
+- **Refs:** `packages/cox/deploy/deployed-devnet.json`, `packages/cox-epoch/deploy/devnet.json`.
+
+### 2026-10-21 · Peter (Codex) · Linux release staged and live fixture recovery verified
+
+- **Area:** Native publisher Linux release and European dev VM infrastructure.
+- **What:** Built committed source with Rust 1.90.0 and digest-pinned Linux images; executable SHA-256 `4a5c4b8773e2ad05fa15c09e9ba754f111ed1e496dc092c0c1d1f5180531238c`. Installed under the immutable commit release directory on `eox-dev` in `europe-west1-b`; current symlink remains `fees-658afd5`, publisher inactive/disabled. Three explicitly isolated fixture files backed up to the existing private Cloud Storage bucket and restored with exact hashes using VM workload identity. Native server probe verified signed one-second Pyth prices for all 30 feeds plus Alchemy gRPC, submitting zero transactions.
+- **Rules for agents:** The old US `eox-dev` in `us-central1-a` is terminated; use the current deployment guide/European zone, never start the old VM as a workaround. Fixture recovery proves transport/integrity, not recovery of real active pool history. Existing legacy backup timer was preserved. No temporary probe credentials remain on the VM. Do not switch the publisher or enable V1 signer permissions before verified pool/config bindings exist.
+- **Open:** New pool/methodology initialization, native runtime configuration and service switch, signer image/bindings, live V1 protocol end-to-end, dynamic inclusion integration and Joel API handoff. Target remains 2026-10-22 12:00 UTC, unarmed. Joel and Godwin were emailed the pushed checkpoint; live API keys were not emailed.
+- **Refs:** `apps/cox-publisher/README.md`, `deploy/dev/README.md`; ignored `.cox/native-vm-staging-verification.json` and `.cox/native-server-feed-verification.json`.
+
+### 2026-10-22 · Peter (Codex) · Real origin and inactive adaptive pool accounts prepared
+
+- **Area:** Native origin capture, Basic pool 2, Epoch config 2 and integration record.
+- **What:** Added tested `capture-origin`; captured 30 actual Pyth Pro prices at 2026-10-21 23:05:21 UTC, with signed payload and trusted-storage provenance, then used the Rust methodology preparer to seal digest `2b8360bed080095ebd1a0a8ca81479010580d24d771881b59b6b86557964bdba`. Initialized Basic pool `HPnHZGLeQ8oisu3V8ZEBfPRT2Sai8XWnpfQmcZ8sTZE4`, dual custody and pending 2-bps/$0.20 fee. Created Epoch config `61LyZqtLHzdqDKZ5qsK7c6xU5R9F5HaNbpaX77kRyiq9`, grew its 12:00 UTC draft to 64,000 bytes and appended the 30-member universe. Finalized audit slot 513684272 verifies exact identities, zero custody balances and unchanged retired pool 1.
+- **Rules for agents:** Registry remains paused; Basic has no initial publication. Epoch stays unsealed because it has no Basic-style global pause and would otherwise admit entries automatically at opening. The fixed genesis price-universe commitment is not an inclusion `UniverseSnapshot`; no token mints were invented for price-only instruments. Pyth catalogue Core identities are explicitly mapped to signed Pro numeric feeds.
+- **Open:** Bootstrap Basic and finalize the initial fee configuration before admission; live V1 signer/publication checks and readiness decision still required. Disabled native configuration and original signed observation are installed on the European VM; service/current release remain unchanged. Joel and Godwin received actual account identities without credentials.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`, `apps/cox-publisher/README.md`.
+
+### 2026-10-22 · Peter (Codex) · Initial fee wake-up and dual fee-builder correction
+
+- **Area:** Native chain work planning and SDK admin fee builders.
+- **What:** A due pending fee schedule now creates one price-publication task without waiting for user orders; future schedules retain idle polling, pause/bootstrap/accepted-batch rules remain authoritative and the task ends when the pending schedule clears. Fee configuration builders now omit the secondary custody account, which their on-chain admin context does not accept. Capture and fee regressions bring native verification to 96 passing tests; SDK has 80 passing tests and TypeScript checks pass.
+- **Rules for agents:** Fee scheduling alone does not activate fees. Finalize a qualifying publication and verify active version, 2 bps and 200,000-base-unit cap before opening. Never allow the first user batch to inherit zero initial fees accidentally. Publisher work planning changes timing of configuration commitment, not economic arithmetic.
+- **Open:** New source and this agent log await commit approval before the next native release build. Signer image from committed `5f1e382` passes 52 tests; its new target configuration remains explicitly disabled, with no live traffic promotion authorised by these facts.
+- **Refs:** `apps/cox-publisher/native/src/chain.rs`, `packages/cox-client/test/client.test.ts`.
+
+### 2026-10-22 · Peter (Codex) · Disabled signer revision verified from publisher identity
+
+- **Area:** Signer candidate image, Cloud Run canary and native configuration.
+- **What:** Built signer source from committed `5f1e382` in a 41-file allowlisted context excluding secrets; all 52 container tests and type checks pass. Pushed a config-only image layer with both new targets disabled and deployed `eox-signer-adaptive-5f1e382-disabled` at zero traffic. Existing revision retains 100%. The European VM's authorised publisher identity received HTTP 200 from canary health and key-directory endpoints, matching operator, KMS version and network. No signing endpoint calls or transactions occurred. Installed actual native configuration disabled and original signed observation with restricted permissions; current service/release remain unchanged.
+- **Rules for agents:** Do not infer signing or transaction execution from authenticated key-directory success. New target enablement, traffic promotion, Basic bootstrap and fee finalization remain explicit remaining steps. Preserve existing RPC secret, workload identity and IAM. Local activation intent now records prepared pool accounts, paused Basic and unsealed Epoch; no activation is armed.
+- **Refs:** `apps/signer/README.md`; private `.cox/signer-disabled-revision-verification.json` and `.cox/adaptive-readiness-checkpoint.json`.
+
+### 2026-10-22 · Joel (Claude Code) · Fixture on the Rust CLI; app API reads Basic pool 2 and Epoch (not deployed)
+
+- **Area:** `apps/app-api`, `packages/app-api`, one line in `apps/web/src/lib/view.ts`; branch `working`.
+- **What:**
+  - **Fixture:** Peter's request done. `scripts/cox-fixture-build.ts` gets every `reference`, `revalue` and `batch` result from the Rust `cox` CLI (`COX_CLI`, or `cargo run`) and no longer imports `packages/cox-methodology`. Provenance hashes `Cargo.lock` and every `.rs` file under `crates/math/src` and `crates/cli/src`, with line endings normalised. Fixture economics are unchanged; `reference` is still the legacy arithmetic benchmark. Joel confirmed that Peter wants only publisher-touching code in Rust; the API stays TypeScript.
+  - **Basic pool 2:** adaptive pools (schema 4) read correctly: Borsh methodology `COX/METHODOLOGY/ADAPTIVE/V1`, Pyth prices (`venue: "pyth"`, step 0), one-second batches from a non-minute origin, and both vaults in reads, reconciliation and every builder. Deposits, refunds and withdrawals take an optional `collateralMint`. Fees count as migrated for schema 4. `deployment` gains `mode`, `publicationIntervalSeconds`, `tradingOpensAt` and `secondaryCollateralMint`; `status.trading` gives `{ open, gate, opensAt }`. Trades and quotes return 409 `TRADING_CLOSED` while the pool is retired, paused, uninitialised or before `tradingOpensAt`.
+  - **Archive v2:** `cox.publication-archive/v2` records (`commitment: "confirmed"`, `observedSlot`) are read and served with `finalization.finalized: false`. A record mixing v1 and v2 provenance is refused.
+  - **Epoch:** with `COX_EPOCH_CONFIG`, the API serves `GET /v1/epochs`, `/v1/epochs/:opensAt` and `/v1/epochs/:opensAt/lots?owner=`, plus builders `POST /v1/transactions/epoch-entry` and `epoch-withdraw`. Submission relays the user-signed Epoch instructions `queue`, `withdraw` and `withdraw_partial`.
+  - **Verified:** 72 app API tests pass and the web app type-checks. A read-only local run against devnet (public RPC) reported pool 2 correctly: adaptive, paused, opening 12:00 UTC, active fees version 0 with version 1 scheduled, 30 assets and both mints. It returned `TRADING_CLOSED` for builds and quotes, and showed the 12:00 Epoch draft `J8c7…VQs` with 30 members.
+- **Rules for agents:**
+  - Count adaptive `expiryBatch` in seconds; a minute-pool "plus 3 batches" means 3 seconds on pool 2.
+  - Never present a v2 archive publication as finalized.
+  - Epoch asset ids are the same 0–29 roster indexes as Basic.
+- **Open:**
+  - **Deployment:** nothing here is deployed. Cloud Run and the VM still point at retired pool 1. Switching them to pool 2, `COX_EPOCH_CONFIG` and the direct Alchemy secret `cox-direct-alchemy-devnet-rpc-urls` needs Joel's approval.
+  - **Archive path:** pool 2's archive location is not configured yet (Peter's native archive path or bucket).
+  - **Previews:** live benchmark and portfolio previews from the Pyth stream need the Pyth key and are not built.
+  - **Godwin:** web changes for one-second expiry, `status.trading`, the second mint and the Epoch routes.
+- **Refs:** `apps/app-api/README.md` (Adaptive pools and Epoch), commits `0f42194`..`11c49ed`.
+
+### 2026-10-22 · Joel (Claude Code) · Correction: app API test count
+
+- **What:** Corrects the 2026-10-22 "Fixture on the Rust CLI; app API reads Basic pool 2 and Epoch (not deployed)" entry. 67 app API tests pass, not 72, and nothing else in that entry changes.
+
+### 2026-10-22 · Joel (Claude Code) · Live APIs switched to Basic pool 2 and Epoch config 2
+
+- **Area:** Cloud Run `cox-app-api-live`, dev VM `cox-app-api-live`, `deploy/dev`, `pnpm-workspace.yaml`.
+- **What:** With Joel's approval, both live APIs moved off retired pool 1.
+  - **Cloud Run:** revision `cox-app-api-live-00009-jw9` (image `cox-app-api:d03dba2`) serves 100% at `api.getrelative.trade`. Traffic had been pinned to `00007-c8q`; Peter's failed `00008-ksl` never took it. Settings: `COX_POOL_ID=2`, `COX_POLL_MS=1000`, `COX_EPOCH_CONFIG=61Ly…yq9`, and history in `gs://colosseum-cox-app-api-history-dev/pool-2/`. RPC is the direct Alchemy secret `cox-direct-alchemy-devnet-rpc-urls` (Alchemy, then public devnet), and the pool 1 archive variable is removed. Firestore has a TTL policy for `coxSubmissionsPool2`.
+  - **VM:** `cox-app-api-live` runs at `669c0ae` with the same pool, Epoch and polling settings. Its RPC list is the same secret, kept in the root-only `/opt/eox/cox-app-api-live.env`.
+  - **Install fix:** VM installs failed on `working` (`ERR_PNPM_IGNORED_BUILDS`) for `@reown/appkit` and `keccak`, browser-only dependencies of the web login. `pnpm-workspace.yaml` now denies their install scripts.
+  - **Verified from outside:** pool 2 is adaptive, interval 1, gate `paused`, opening 1792670400. Fees show version 0 active and version 1 (2 bps, cap 200,000) scheduled. The Epoch draft `J8c7…VQs` lists 30 members. CORS `*` works, quotes return 409 `TRADING_CLOSED`, and the new revision logged no errors.
+- **Rules for agents:** Peter's native publisher can publish every second while the API polls each second, so a publication overwritten between polls can only be recovered from an archive. Without one the indexer stops at the gap and says so; it never skips it.
+- **Open:**
+  - **Peter:** where the native publisher's pool 2 archive will be readable before 12:00 UTC. The VM API can read a local directory (`COX_PUBLICATION_ARCHIVE`). Cloud Run needs per-sequence records in Cloud Storage; the native backup's object and manifest layout is not that format.
+  - **Fixture API:** `cox-app-api` on Cloud Run still runs the previous image and lacks the new fields.
+
+### 2026-10-22 · Peter (Codex) · Activation postponed and pool 2 archive export prepared
+
+- **Area:** Native publisher, release preflight and adaptive pool deployment record.
+- **What:** Peter postponed Basic activation another two hours to 2026-10-22 14:00 UTC, still unarmed and registry-paused. Its immutable on-chain lower bound remains 12:00 UTC. Prepared the aligned 16:00 UTC Epoch draft `CV3mYahZPMqbzfPLzxf74TLKNBXsgN4yzPS5wApMELwz` with all 30 assets, unsealed; the 12:00 draft remains unsealed. Disabled VM configuration now targets 16:00, with no runtime identity established. Native validation permits first Epoch opening after Basic's lower bound; prepared-release checks preserve disabled/unarmed gates and four-hour Epoch alignment.
+- **Rules for agents:** A target is not an automatic activation. Keep registry paused and both drafts unsealed until readiness. Joel/Godwin received the revised timing and archive contract by email. API backfill URL is `gs://colosseum-cox-publication-archives-dev/pool-2/history/`, with `<decimal sequence>/<sha256>.json`; local records are `/var/lib/cox-publisher/basic-2-adaptive/publications/<sequence>.json`. New optional Rust backup export verifies account identity, sequence and provenance and preserves exact v2 confirmed bytes. Recovery CAS under `basic-2/native` is separate. Cloud export lags successful backup runs; latest publication remains on chain until archived before its next overwrite. Never label confirmed records finalized.
+- **Open:** Export/source changes are tested but not committed or installed. No pool 2 publication exists yet. Commit approval and verified native release/backup rollout remain necessary before the API can depend on the cloud path. Initial Basic bootstrap must complete before its existing 12:00 on-chain lower bound; actual admission stays gated until the postponed target or later readiness.
+- **Refs:** `apps/cox-publisher/README.md`, `packages/cox/deploy/adaptive-pool-2-devnet.json`; 99 native tests and 5 release-tool tests pass.
+
+### 2026-10-22 · Peter (Codex) · Rust publisher and pool 2 cloud history live while paused
+
+- **Area:** Native runtime/backup on European dev VM, Basic pool 2 and deployment evidence.
+- **What:** Approved source pushed through `027fd7420021742cf86b3174caea69177f3ad771`; pinned Linux executable SHA-256 `1f45ed0368499d0e281194c755db2ba6c1c3f76613a00a318afb29c1df132dcd` passed direct devnet/source/artifact checks and is installed/running. A bounded real canary-signed bootstrap completed eight successful finalized pool transactions, initial publication and due-fee activation. Finalized audit slot 513865679 verifies sequence 1, active fee version 1 at 2 bps/cap 200000, no active batch/user requests, zero custody and registry paused. Legacy pool 1 remains retired/empty; both Epoch drafts are unsealed.
+- **Rules for agents:** Native config identity is now established with `enabled=true` and first Epoch 16:00 UTC; stop the service rather than toggling enabled or changing its bound config. A legacy `pool-1.conf` service override required a lexically later `zz-native.conf` to select Rust; verify actual ExecStart when changing units. Runtime uses the enabled signer canary; default signer traffic remains unchanged. Pool 2 archive URL is live, exact publication 0 bytes downloaded/hash/identity checked. Existing API identity already has bucket objectViewer; Joel was emailed to connect the URL and verify gap recovery. No API source/deployment was changed here.
+- **Open:** Actual Basic admission still targets 14:00 UTC under the registry gate; Epoch targets 16:00 UTC and remains unsealed. Real user entry/redemption and live Epoch settlement are not established by empty-pool bootstrap. Backup timer is enabled and a real 69-file recovery manifest restored into an isolated directory; incremental upload/retention optimization remains necessary for sustained price history. API backfill integration and remaining inclusion/readiness work remain outstanding.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`, `apps/cox-publisher/README.md`; cloud prefix `gs://colosseum-cox-publication-archives-dev/pool-2/history/`, recovery manifest `d9bee9c4861266da3f1940d98eddd6186231451a7d41ada9cb22591664260e7e`.
+
+### 2026-10-22 · Peter (Codex) · Retired publisher and methodology TypeScript removed
+
+- **Area:** `apps/cox-publisher`, `packages/cox-methodology`, native backup references, root commands/lockfile and existing docs.
+- **What:** Peter approved cleanup before dynamic inclusion, live Basic deposit/redemption and incremental backup/retention work. Removed the retired TypeScript publisher/methodology source, comparison tests, old publisher config, unused draft manifest, JS package exports/dependencies and fixture-generator commands. Removed the retired TypeScript backup script after the real native backup/restore verification. Rust crates and shared protocol fixtures remain unchanged. Joel's API fixture builder already uses the Rust CLI, so its former imports no longer block removal. Updated stale executable documentation paths; historical economic specifications and append-only logs remain intact.
+- **Rules for agents:** Publisher/methodology package directories remain required for Rust. Do not restore TypeScript arithmetic or create a second fixture oracle; check retained vectors through Rust. API, web, browser SDK, signer and unrelated local files are outside this cleanup. Proxy code/deployment is retained while Joel/Godwin confirm external consumers; protocol and live API no longer require it. No new plan file was created.
+- **Open:** Cleanup awaits commit approval; dynamic inclusion still needs the actual versioned contract/runtime transition, not a preparation flag. The deployed native binary is unaffected by these source deletions. Proxy deployment retirement requires its consumer check.
+- **Refs:** `apps/cox-publisher/README.md`, `packages/cox-methodology/README.md`; 99 native and 17 methodology tests pass, frozen offline workspace lock validation and client type check pass, shared Rust CLI vectors pass (9 arithmetic, 2 price, 1 snapshot). Lockfile change removes only the publisher importer dependencies; unrelated dependency resolutions are preserved.
+
+### 2026-10-22 · Joel (Claude Code) · Pool 2 archive connected; RPC proxy no longer used by Joel's services
+
+- **Area:** `apps/app-api` (`src/cox/chain.ts`), `deploy/dev`; Cloud Run `cox-app-api-live`, dev VM `cox-app-api-live`.
+- **What:** Following Peter's 2026-10-22 archive emails, both live APIs read missed pool 2 publications from `gs://colosseum-cox-publication-archives-dev/pool-2/history/` (`COX_PUBLICATION_ARCHIVE_GCS`). Their service accounts already had read and list access. Adaptive pools now report `missedBatches: []`. Before, publication 1 listed all 43,319 idle seconds since publication 0, which made each response about 240 KB.
+  - **Deployed:** Cloud Run `cox-app-api-live-00011-qbc` (image `cox-app-api:605e2ee`) and the VM at `4838161`. The VM's stale pool 2 cache was moved aside to `publications-2.jsonl.pre-4838161` and rebuilt.
+  - **Verified:** both APIs serve publication 0 from the archive as `finalized: false` (observed slot 513864091) and sequence 1 from the chain. The pool reports paused, gate `paused` and the vault covered. 68 app API tests pass.
+  - **RPC proxy:** the signer and both live APIs use the secret `cox-direct-alchemy-devnet-rpc-urls`. No VM env file or unit refers to `rpc.getrelative.trade` or `cox-rpc-proxy.variance.space`. Their remaining mentions are in `AGENTS.md`, `apps/rpc-proxy`, the domain table in `deploy/dev/README.md` and the retired `publisher-pool-1-devnet.json`.
+- **Open:**
+  - **Godwin:** check the Vercel values of `NEXT_PUBLIC_SOLANA_RPC_URL` and `COX_RPC_URL`. Unset, they fall back to public devnet.
+  - **Secrets:** `solana-devnet-rpc-urls` and `cox-app-api-live-rpc-urls` are no longer used by these services and can be disabled once the proxy is removed.
+
+### 2026-10-22 · Joel (Claude Code) · Live preview routes in the app API (not deployed)
+
+- **Area:** `apps/app-api` (`src/cox/preview.ts`, server, stream), `packages/app-api`.
+- **What:** Peter's publisher evaluates the methodology every second but publishes on chain only when there is work to settle. Peter confirmed on 2026-10-22 that it will export one `relative.preview/v1` record per second to `gs://colosseum-cox-publication-archives-dev/pool-2/preview/<unix seconds>.json`. With `COX_PREVIEW_GCS`, the API follows that prefix:
+  - **`GET /v1/preview`:** `{ record, ageSeconds, stale }`, stale after 10 seconds without a newer record.
+  - **`GET /v1/preview/portfolio?owner=`:** each position's `estimatedValue` from the publisher's `basicProjection`.
+  - **Stream:** `preview` events on `/v1/stream`.
+  - **Client:** `preview()`, `previewPortfolio(owner)` and the `preview` stream event in `@eox/app-api`.
+  - **Checks:** each record's network, program, pool, methodology, scales, asset order and CRYPTO row must match before it is relayed unchanged. Missing seconds stay gaps.
+  - **Verified:** 76 app API tests pass, with constructed records only.
+- **Rules for agents:**
+  - Previews are estimates. Never present one as confirmed, and never confirm one because a later publication arrived; committed values come from publications.
+  - The API computes no reference or redistribution. A wallet estimate exists only when `basicProjection` starts from the pool's latest publication; otherwise `unavailable` says why and every value is `null`.
+- **Open:**
+  - **Peter:** a real uploaded sample. No preview object exists yet, and nothing is deployed; the parser may need adjusting to the real record.
+  - **Godwin:** show previews between publications, labelled as estimates and marked stale when `stale` is true.
+- **Refs:** `apps/app-api/README.md` (Live previews), commits `a24a5f5`..`e5e0bd0`.
+
+### 2026-10-22 · Peter (Codex) · Basic live verification exposed snapshot selection race
+
+- **Area:** Devnet Basic pool 2 verification and native snapshot selection.
+- **What:** Cloud command approval became available again. A fresh test wallet deposited 1,000,000 test-USDC base units into class 0 through the SDK, but native settlement timed out. Registry pause was restored. SDK cancellation and refund subsequently finalized, returning all 1,000,000 units with no trading fee; no redemption success is claimed. Authoritative request reads and unsigned publish/evaluate simulations succeeded. Found and locally fixed a timing race where a newer feed observation arriving during account reads hides the eligible archived observation at the tick timestamp. Added regression coverage and safe error-category logging; all 106 native tests pass.
+- **Rules for agents:** Keep Basic paused and Epoch unsealed pending a successful live round trip. Exact Epoch closing timestamps and existing freshness/entry eligibility checks remain unchanged. The local timing fix is not evidence of a successful deployed repair. No operator key was created or copied; the isolated user test key is private under `.cox/keys`.
+- **Open:** Scoped commit approval, release/install and another real deposit, settlement, redemption and withdrawal. Preview deployment and retention/incremental backup work remain outstanding.
+- **Refs:** `apps/cox-publisher/native/src/runtime.rs`; private `.cox/basic-roundtrip-verification.json` records finalized deposit, pause restoration, cancellation and refund signatures.
+
+### 2026-10-22 · Peter (Codex) · Basic deposit redemption and withdrawal verified live
+
+- **Area:** Rust publisher rollout and devnet Basic pool 2 verification.
+- **What:** Approved timing repair `69072b5` and separate log `3c5e73d` were rebased onto Joel's latest work and pushed. Built the isolated 100-test release from `3c5e73d3b61b661ababddfe6bc62aa9280f799ff`; installed Linux SHA-256 `0c6420d524c8c9e664d32b821eb81818b218464c9759800d499447671f77c952` without changing the bound configuration or signer traffic. A real SDK class-0 deposit of 1,000,000 test-USDC units settled at sequence 3, redemption settled at sequence 4, and withdrawal returned 999,601 units. Fees were 200 on entry and 199 on redemption. The verification harness was corrected to use the SDK's committed receipt interpretation; raw staged request status may remain queued after commitment.
+- **Rules for agents:** Finalized audit slot 513977460 verifies Basic paused, no active batch, zero active/pending/payable liabilities, custody 399 units matching protocol fees, unsealed Epoch drafts and unchanged empty retired pool 1. Test wallet has no units, payable or refundable amount. This proves the test-collateral functional round trip, not official-USDC interchange, live Epoch settlement or one-second end-to-end latency. Publisher is active with zero restarts since installation. Joel and Godwin were emailed the outcome; previews remain separate and not deployed.
+- **Open:** Per-second preview release, retention/incremental uploads, new activation readiness/timing and sustained-load latency verification. Dynamic inclusion remains deferred.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`; finalized withdrawal `vS3aKdVNUjSko6brUbdWqfrtNm6uSQrDvCA17gjxrwzD7bwcyzNyrWSRHBobPFNs1YDGrVApZ9Y75jXW1RQqNos`.
+
+### 2026-10-22 · Joel (Claude Code) · Preview routes deployed; pool 2 history records 1 to 3 copied to the bucket
+
+- **Area:** Cloud Run `cox-app-api-live`, dev VM `cox-app-api-live`, `gs://colosseum-cox-publication-archives-dev/pool-2/history/`.
+- **What:** Supersedes the "not deployed" status in Joel's 2026-10-22 "Live preview routes in the app API" entry. At Peter's request, `addedResidual` moved to the root of `basicProjection` (`0280222`).
+  - **Deployed:** Cloud Run `cox-app-api-live-00012-4hz` (image `cox-app-api:0280222`) and the VM at `abbb511`, both with `COX_PREVIEW_GCS=gs://colosseum-cox-publication-archives-dev/pool-2/preview/`. `/v1/preview` answers 404 `NO_PREVIEW` until Peter's exporter uploads records.
+  - **History gap:** the new Cloud Run instance rebuilt from the archive, which had only sequence 0. Publications 1 to 3 had lived only in the old instance's memory, so the public API showed no publications. At Joel's approval, the publisher's local `1.json` to `3.json` were copied unchanged to `history/<sequence>/<sha256>.json` with `--no-clobber`, from the VM's existing write-only bucket access. The name pattern matched `0.json`, whose local hash equals its bucket name. Cloud Run then served 0 to 4 without gaps, with 1 to 3 `finalized: false`, and the vault covered (399).
+- **Rules for agents:** A Cloud Run restart rebuilds unsealed history (under 360 publications) only from the archive bucket. Until Peter's incremental backup keeps the bucket current, check that the bucket holds every sequence up to the chain's before restarting or redeploying Cloud Run. The VM API keeps its history on disk.
+- **Open:**
+  - **Peter:** incremental history uploads, and the first real preview record.
+  - **Godwin:** preview display.
+
+### 2026-10-22 · Peter (Codex) · Inclusion deferred to prioritize activation
+
+- **Area:** Protocol work sequencing and local unfinished inclusion work.
+- **What:** Peter deferred dynamic inclusion after it expanded beyond the activation window. Approved TypeScript cleanup was committed and pushed in `2fb7a7e` and `1f0642d`, superseding the earlier cleanup entry's pending-approval status. Unfinished inclusion changes were saved privately under `.cox/deferred-inclusion-20261022`, then restored out of the working tree; no inclusion upgrade was deployed.
+- **Rules for agents:** Keep the existing 30-asset release for activation work. Do not resume inclusion or modify API/UI as part of this closeout. Preserve unrelated working-tree files.
+- **Open:** Live Basic deposit/redemption, activation verification and incremental backup/retention remain outstanding.
+
+### 2026-10-22 · Peter (Codex) · Per-second preview export prepared for Joel
+
+- **Area:** Native publisher preview exporter and service template.
+- **What:** Added a separate Rust export command for `pool-2/preview/<unix seconds>.json`, schema `relative.preview/v1`, containing source time, benchmark, 30 prices/references and optional Basic class backing projections using existing protocol maths. Confirmed ledger metadata is exported during existing reads; preview cloud retries do not block settlement. Joel was emailed the format, with Godwin copied, explicitly stating it is not deployed. All 105 native tests pass, including six preview tests; final diff whitespace check passes.
+- **Rules for agents:** Treat previews as estimates, preserve source timestamps and missing seconds, and reconcile actual publications. References alone are not portfolio NAV. Publication history remains a separate archive. No new RPC reads, credentials, financial logic or activation changes belong in this exporter.
+- **Open:** Source awaits scoped commit approval, Linux release and live installation/sample verification. Cloud checks/installation are blocked because automatic approval review hit an account usage limit; the rejected action did not execute. Scheduled targets have passed without activation executed by this work; current chain state requires fresh verification.
+- **Refs:** `apps/cox-publisher/README.md`, `deploy/dev/cox-publisher-preview.service`, `apps/cox-publisher/native/tests/preview.rs`.
+
+### 2026-10-22 · Peter (Codex) · Benchmark archive latency and cloud backup lag measured
+
+- **Area:** Read-only latency audit of native benchmark files and cloud recovery/history.
+- **What:** At 18:47 UTC, 1,790 immutable observations over 30 minutes had source-timestamp-to-local-file-write latency median 135.95 ms, p95 140.64 ms, p99 143.72 ms and maximum 159.61 ms. VM clock reports synchronized; the recent 598-observation ten-minute sample has no missing seconds. This includes feed delivery, validation, computation and file writing, not isolated CPU time or on-chain settlement.
+- **Rules for agents:** Local benchmark availability is distinct from cloud delivery. At 18:48 UTC the newest completed cloud recovery manifest was uploaded at 11:30:02 UTC and contains benchmarks only through 11:28:10 UTC (about 7h20m behind). Recent 30-second/5-minute benchmark objects were absent. Backup service logs show repeated 120-second start timeouts. Cloud publication history still contains only sequence 0, despite local/on-chain progress to 4. APIs must retain honest archive-gap reporting; do not skip publications or label estimates confirmed.
+- **Open:** Incremental uploads and retention must restore cloud progress and prioritize publication history. Per-second preview export remains separate and undeployed. No service, pool or API was changed by this audit.
+- **Refs:** Private `.cox/benchmark-latency-audit-output.txt`, `.cox/benchmark-cloud-lag-audit.json`; existing backup implementation and service timeout in `apps/cox-publisher/native/src/backup.rs` and `deploy/dev/cox-publisher-backup.service`.
+
+### 2026-10-22 · Peter (Codex) · Incremental archive recovery and retention prepared
+
+- **Area:** Native backup/restore, preview release and operational service/policy files.
+- **What:** Peter authorized archive repair, preview rollout and Basic activation after readiness. Prepared opt-in verified upload receipts, exclusive backup lock, publication-first ordering, 32 bounded uploads/restores, and restart progress reuse before a manifest exists. Local price retention accepts 36–48 hours, pruning only after a complete acknowledged cloud snapshot; latest observations, anchors, publication evidence and financial pointers remain. Local receipt garbage collection and three completed markers bound local metadata. Prepared seven-day cloud expiry only for preview and recovery-manifest prefixes; recovery CAS and publication history are preserved. Longer low-priority backup service startup accommodates initial catch-up.
+- **Rules for agents:** Receipt reuse assumes immutable cloud objects; do not delete/overwrite recovery CAS objects or apply lifecycle expiry to that prefix. Clear receipts and fully revalidate if cloud immutability changes. Basic/Epoch remain paused/unsealed during installation and recovery verification. Preview residual is shared at `basicProjection.addedResidual`, not on each class row; Joel was emailed the required API correction.
+- **Open:** Tested source awaits scoped commit approval before release; live catch-up, isolated restore, preview sample/consumer verification and Basic activation remain pending. No API/UI source was changed.
+- **Refs:** `apps/cox-publisher/README.md`, `deploy/dev/cox-publisher-backup.service`, `deploy/dev/cox-publisher-preview.service`, `deploy/dev/cox-archive-lifecycle.json`; 111 native tests pass.
+
+### 2026-10-22 · Peter (Codex) · Epoch lifecycle verified and next draft prepared
+
+- **Area:** Epoch compiled verification, devnet config 2 and its next draft.
+- **What:** Peter requested item 4 (Epoch verification/activation). All 17 engine tests and 13 compiled devnet runtime tests pass against the exact deployed binaries, covering candidate payouts, held fees, zero-score/unexecuted refunds, exact closing/void deadlines, dual custody, snapshot cleanup and combined Basic/Epoch rollback. The production-only dual-collateral rejection test was excluded from this devnet-artifact run; an obsolete single-build artifact initially failed its program-ID binding and was replaced by the verified deployed artifact for the devnet suite. No contract source changed.
+- **Rules for agents:** Prepared 20:00–00:00 UTC draft `6nxNFyTzB8xNtDD1sQpkjTBh4K9xefVBrzmtr6e8ZZHo`, 30 exact configured assets, unsealed with empty vaults, finalized audit slot 513985219. A real devnet unsigned simulation of native V1 publication plus snapshot close succeeded at slot 513985894 (1,853 bytes, 45,416 compute units). This is simulation, not a live prediction or closing. Basic remains paused; existing runtime config identity and earlier drafts remain unchanged. Never seal an expired draft or change the four-hour clock to shorten verification.
+- **Open:** Archive recovery/readiness still blocks enabling entries. Archive/preview release awaits commit approval. Once ready, seal a future boundary and verify a real entry, execution and exact-time closing/claim; a 20:00 epoch cannot complete before 00:00 UTC. If readiness misses opening, prepare a later draft instead.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`; private `.cox/epoch-20-verification-preparation.json`, `.cox/epoch-live-publication-probe.json`, local test logs.
+
+### 2026-10-22 · Peter (Codex) · Archive recovery verified and Basic opened
+
+- **Area:** Rust publisher deployment, archive lifecycle, per-second previews and devnet Basic pool 2.
+- **What:** Approved scoped release commits `1368920`, `93b8a85`, `b90429b` and separate log `1ec3d96` were pushed. Installed release `1ec3d96107bc8a42d177be9bb873badb6e75db3e`, executable SHA-256 `c2aa8c7bc0281b6bdd234b912c4cbfa9046a2ff4090285f0684cded7eac74b6b`. Both publisher/preview services are active with zero restarts; backup timer is active and the latest backup succeeded. Corrects the previous prepared entry's test count: 112 native tests passed.
+- **Verification:** Restored and checksum-verified all 32,414 files from manifest `84af7fc872115fd36414e8e0549a487ff990a0dec0dff6e8e7bd2700413a750d` into an isolated directory; immutable runtime identity matches live. Incremental manifests are progressing again. Retention is 36 hours of local prices, 128 local publications, and seven days of cloud previews/recovery manifests; cloud recovery objects and publication history have no expiry. Existing manually copied history 1–3 received verified SHA metadata only, without changing bytes or object generations.
+- **What:** Real previews reach both APIs. A 121-record steady sample measured cloud upload lag median 0.507 seconds, maximum 0.516 seconds; these are preview delivery measurements, not settlement latency. Public API confirms fresh estimates and covered custody. Basic unpause finalized at 20:19 UTC, signature `55rRjpkd3kwDEBvihrugW4MQ3a624CwSTm8zf9NX2THGtbJkZ1N7Kw3RkqMNTgWZP3qQ3LBubsAPsCSDgTEdAFhy`; SDK and public API confirm trading open, fee version 1 at 2 bps capped at 200,000 base units.
+- **Rules for agents:** Supersedes earlier paused/undeployed/archive-blocked status for Basic and previews. Preview estimates remain distinct from committed publications; preserve immutable recovery objects. No API/UI source or bound runtime identity changed. Epoch's 20:00 draft missed opening and remains unsealed; never seal it late.
+- **Open:** Epoch needs a future four-hour UTC draft and real entry, execution, exact-time close and withdrawal verification. Dynamic inclusion remains deferred. Godwin owns preview UI and the remaining proxy-consumer check; Joel's preview producer/archive blockers are cleared.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`, `apps/cox-publisher/README.md`, `deploy/dev/cox-archive-lifecycle.json`.
+
+### 2026-10-22 · Peter (Codex) · Next Epoch sealed for unattended live lifecycle verification
+
+- **Area:** Devnet Epoch config 2 and isolated diagnostic runner; Basic unchanged.
+- **What:** Peter requested the real four-hour verification first. Prepared and sealed Epoch `FN5K1VRfnvA1EyFMA3aa6mnpmBVchEXCPiBZdrzaktcq` for 2026-10-23 00:00–04:00 UTC with the exact 30 configured assets, finalized preparation slot 514004801. Seal signature `4WjvVxHstNumFBKdze4Qp4Wf7n8fqGrmYBPpiaN3ZFuszQuq7hrf5auHrHbjkrLhMz74iBT8Rb6q2xn3TQQuAwMV`. Small test wallet received 0.03 devnet SOL for rent; Peter explicitly approved copying its key to the VM after automatic review rejected the initial export. Admin/operator keys were not transferred.
+- **Rules for agents:** Private isolated runner `cox-epoch-lifecycle-1792713600.service` waits until opening, queues two 100,000-base-unit test-USDC lots, observes native execution, requires the exact closing timestamp, checks integer candidate payouts and withdraws the wallet's claims. Preflight passed. Do not report this scheduled test as completed or shorten the four-hour clock. Keep Basic open and old expired drafts unsealed. Test records are private under `/var/lib/cox-publisher/epoch-lifecycle-1792713600`.
+- **Open:** Real entry/execution and closing/payout/withdrawal results after 04:00 UTC. Alchemy measurements and dynamic inclusion remain explicitly deferred.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`.
+
+### 2026-10-22 · Peter (Codex) · RPC proxy retired and price-feed consumers checked
+
+- **Area:** `apps/rpc-proxy` removal, workspace lock importer, existing documentation and Cloudflare deployment.
+- **What:** Peter explicitly requested complete proxy retirement without waiting on frontend migration. Deleted Cloudflare Worker `cox-rpc-proxy` and its `rpc.getrelative.trade` / `cox-rpc-proxy.variance.space` custom domains; verified Worker/domain absence and preservation of the API, fixture and signer gateway domains. Public API still reports Basic open, covered custody and fresh previews. Removed six tracked proxy files and its lock importer; frozen offline lock validation passes with pnpm 10.34.7 and diff whitespace check passes. Historical deployment evidence remains intact.
+- **Rules for agents:** Do not restore or depend on the proxy. Server transport is direct Alchemy with public devnet fallback. No API/UI source changed. `packages/price-feeds` is unused by Rust/Pyth but remains required by the live enabled `cox-archiver` and `cox-monitor` services; retain it until those consumers are separately retired or migrated. This supersedes the consumer-check gate in the 2026-10-22 TypeScript cleanup/Basic opening entries.
+- **Open:** Scoped source/log commits await approval. Godwin should remove any old proxy URLs from Vercel environment configuration; the retired endpoint will not be restored for them.
+- **Refs:** `deploy/dev/README.md`, `apps/cox-publisher/README.md`, `packages/price-feeds/README.md`.
+- **Completion facts:** Peter approved the scoped commits and push. Both obsolete proxy-secret sets (`solana-devnet-rpc-urls` versions 1–2 and `cox-app-api-live-rpc-urls` version 1) are disabled; active direct-Alchemy version 1 remains enabled. Temporary checks are scheduled in this chat for entry and closing verification; remove the VM's isolated test-wallet copy after successful withdrawal. The live Epoch test remains pending the real clock.
+
+### 2026-10-22 · Peter (Codex) · Event-driven publisher and shared notification release prepared
+
+- **Area:** Rust publisher scheduling, gRPC, Pyth signer refresh, archive exporter and RPC diagnostics.
+- **What:** Peter approved replacing continuous idle reads with event-driven work and a 20-minute safety reconciliation. Prepared filtered protocol/custody/signer-storage subscriptions, coalesced processed/confirmed notifications, exact future work wakeups, bounded confirmation retry and error backoff. Removed the 30-second idle timer and minute signer-key polling. Health leases write locally without RPC. Physical HTTP attempt counters record method, trigger and provider name without URLs or credentials.
+- **Rules for agents:** Independent `pool-2/chain-changes/<20-digit Unix milliseconds>-<sha256>.json` records (`relative.chain-notification/v1`) continue during Pyth outages, with 20-second heartbeats and seven-day retention. Nested `chainChange` also appears on preview v1 records. Generation changes, confirmed relevant activity, stream catch-up or changed reconciled account data invalidate consumer caches; price-only updates do not. Notifications are not financial finality. Confirmed relevant activity outside the publisher's active working set must invalidate completed-Epoch wallet caches too. The liveness lease expires after 15 seconds; consumers mark missing notification heartbeats unhealthy after 60 seconds.
+- **Open:** Source awaits scoped commit approval and isolated Linux rollout/live quiet-window verification. Joel was emailed the exact producer contract and owns removing API Solana polling and periodic wallet refreshes on VM/Cloud Run; his consumer deployment is required before total idle HTTP usage is fixed. Dynamic inclusion is separate unfinished work. Preserve the real 00:00–04:00 UTC Epoch test.
+- **Refs:** `apps/cox-publisher/README.md`, `deploy/dev/cox-archive-lifecycle.json`; isolated native test context under private `.cox/billing-review-context`.
+
+### 2026-10-22 · Peter (Codex) · Exchange services and source packages retired
+
+- **Area:** `apps/cox-monitor`, `packages/price-feeds`, exchange-only `packages/ingestion`, root commands, lock importers and shared VM setup.
+- **What:** Peter explicitly approved retirement. Both VM services are stopped, disabled and masked; an idempotent shared-setup helper prevents their restoration. Removed their source/deployment hooks and retained four recorded venue samples under protocol fixtures. Native publisher/preview remain active. Historical evidence API health and a cutoff page were verified after retirement; database records, state directories and publication archives were preserved.
+- **Rules for agents:** Do not restore exchange fetching or the obsolete monitor as a fallback for native Pyth. Historical evidence access remains supported; preserve append-only data. This supersedes the keep-price-feeds decision in the earlier RPC proxy retirement entry.
+- **Open:** Scoped source/log commits await approval. No replacement polling monitor is introduced.
+- **Refs:** `deploy/dev/retire-exchange-stack.sh`, `deploy/dev/README.md`, `apps/evidence-api/README.md`; frozen offline pnpm 10.34.7 lock validation, shell syntax and evidence API/store TypeScript checks pass.
+
+### 2026-10-23 · Joel (Claude Code) · Live APIs read Solana only after a chain change
+
+- **Area:** `apps/app-api` (`src/cox/chain-changes.ts`, live source, stream, Epoch source), `deploy/dev`; Cloud Run `cox-app-api-live`, dev VM.
+- **What:** At Peter's request (2026-10-22, "Action required" and "Live: shared chain-change feed" emails), both live APIs stopped polling Solana every second.
+  - **Feed:** with `COX_CHAIN_CHANGES_GCS=gs://colosseum-cox-publication-archives-dev/pool-2/chain-changes/`, each API process lists Peter's `relative.chain-notification/v1` files about once a second (Cloud Storage, not Solana). It reads the chain once on start, on a higher or skipped revision, on a new generation, and when the feed turns healthy again.
+  - **Finality:** notifications are confirmed but the API reads finalized. After a change it reads again after 4, 8, 16 and 32 seconds until the finalized slot reaches the notified one.
+  - **Removed:** the one-second indexer loop and the 15-second wallet refresh on streams.
+  - **Caching:** wallet portfolios, Epoch accounts and Epoch lots are cached until the next change. One safety read runs every 20 minutes per process. Quotes, builds and submissions still read fresh.
+  - **Status:** `status.chain` gives `readAt`, `slot` and `feed` (`healthy`, `unhealthy` after 60 seconds without a heartbeat or when the publisher says so, or `polling` without the feed). An unhealthy feed never starts fast polling.
+  - **Previews:** a `chainChange` block in preview files is checked when present.
+  - **Monitor:** the API never used the exchange monitor; `status.monitor` stays `null`.
+  - **Deployed:** Cloud Run `cox-app-api-live-00013-qch` (image `cox-app-api:7d297d1`) and the VM at `7d297d1`.
+  - **Verified:** both checked Peter's real notification and preview files, served publications 0 to 4, previews 1 second old, vault covered and feed `healthy`. On each, `status.chain.readAt` stayed unchanged over 60 seconds, so no chain reads happened while idle. 86 app API tests pass.
+- **Rules for agents:** Do not add timers, polls, websockets or per-instance subscriptions that call Solana or Alchemy; react to the change feed instead. `COX_POLL_MS` applies only when `COX_CHAIN_CHANGES_GCS` is unset.
+- **Refs:** `apps/app-api/README.md` (Reading the chain only after a change), commits `9fc0832`..`7d297d1`.
+
+### 2026-10-23 · Joel (Claude Code) · Preview history route and class table deployed
+
+- **Area:** `apps/app-api`, `packages/app-api`; Cloud Run `cox-app-api-live`, dev VM.
+- **What:**
+  - **Preview history:** at Godwin's request (2026-10-23 email), `GET /v1/preview/history?from=&to=&step=` returns `{ assets, step, from, to, points }`. Each point is `{ end, timestamp, benchmark, prices, references }`: the last preview record at or before the end of its step. Empty steps are left out. `step` is 1, 60, 300 or 3600 seconds, with at most 1,440 steps per response; one-second steps cover the last hour, longer steps seven days.
+  - **History store:** each process keeps it in memory from the previews it reads, and fills seven days from the bucket once at start in the background (about 66 seconds from a laptop on real data). It makes no Solana calls.
+  - **Preview feed:** it now reads every new preview file each tick, not just the newest.
+  - **Caching:** settled ranges are sent with `Cache-Control: public, max-age=86400, immutable` and without the `status` block. Peter's gateway at `api.getrelative.trade` currently rewrites every response to `no-store` (`deploy/domains/gateway.mjs` lines 28 to 31).
+  - **Dynamic inclusion, first part:** classes now go through the methodology's class table, with `CRYPTO` at a fixed class instead of last, for publications, references, `/v1/assets`, previews and portfolio estimates. Epoch tickers come from an injectable map. Reading Peter's `readDynamicManifest`, publication encoding v4 and `committedPosition` waits for his SDK commit.
+  - **Deployed:** Cloud Run `cox-app-api-live-00014-zjw` (image `cox-app-api:1723a85`) and the VM at `1723a85`.
+  - **Verified:** publications 0 to 5 and the change feed `healthy`. History serves 641 one-minute points for the last day, 1,353 one-second points and 9 hourly points. 95 app API tests pass.
+- **Rules for agents:**
+  - Do not compute or average history points; a missing step stays a gap.
+  - The first VM deploy attempt lost its SSH connection after `setup.sh` had replaced `/opt/eox/app` but before `pnpm install`. Running services kept working from memory, but any restart would have failed. If a VM deploy drops, check `/opt/eox/app/node_modules` and rerun `deploy/dev/deploy.sh` at once.
+- **Refs:** `apps/app-api/README.md` (Live previews), commits `4abc5f0`..`1723a85`.
+
+### 2026-10-23 · Godwin (Claude Code) · Web app on pool 2 with live estimates; deployed
+
+- **Area:** `apps/web`; Vercel project `cox-web`.
+- **What:**
+  - **Pool 2:** trades follow `status.trading` (closed buttons say why and no quotes are requested; withdraw, cancel and refund stay open) and `TRADING_CLOSED` has its own message. Expiry is about three minutes converted to batches with `publicationIntervalSeconds` (`src/lib/market.ts`). Buying with collateral and withdrawing offer USDC and tUSDC as `collateralMint`.
+  - **Live estimates:** prices, references, the $CRYPTO level, projected unit values and wallet value come from the previews (`src/lib/estimate.ts`, `src/components/live.tsx`). One line under the top bar says "Live estimate" or "Estimate paused" and gives the last on-chain settlement time.
+  - **Charts:** the browser keeps the previews it receives for up to 4 hours. Market line charts and sparklines add one point a minute, with settled publications as dots. Position unit value and worth update every second.
+  - **Other:** Next.js 16.4.2 (security advisories), optional Privy, pino and ox build warnings removed.
+  - **Deployed:** `ca371dd` to production at <https://getrelative.trade> (deployment `cox-2tvb7dhcj-gef-228639f6`).
+  - **RPC proxy check (Peter):** Vercel sets no `NEXT_PUBLIC_SOLANA_RPC_URL` or `COX_RPC_URL`, so the site uses public devnet and never depended on the retired proxy.
+- **Rules for agents:**
+  - Label preview values as estimates and keep settled publication values separate; a later publication does not confirm a preview.
+  - The web app reads previews only from the app API: the stream, and `/v1/preview` every 2 seconds while the stream is down. Do not add Solana or Alchemy calls to it.
+  - Market line charts move once a minute; only the user's own position may update every second.
+- **Open:** Godwin: start charts from Joel's `/v1/preview/history` so they open filled instead of only collecting from page load. The landing page's unused names and the Privacy Policy (Privy, CoinGecko, DefiLlama) are unchanged.
+- **Refs:** `apps/web/README.md` (Trading gate, expiry and collateral; Live estimates), commits `1d4319d`..`ca371dd`.
+
+### 2026-10-23 · Godwin (Claude Code) · Web app charts open filled from preview history
+
+- **Area:** `apps/web` (`src/lib/estimate.ts`, `src/components/live.tsx`, `src/components/asset-chart.tsx`).
+- **What:** Following Joel's 2026-10-23 "Preview history route and class table deployed" entry, charts no longer start empty.
+  - **On load:** each tab fetches `GET /v1/preview/history` once, with 60-second steps for the last 4 hours, and puts it before the live previews (`joinHistory`; only strictly newer times are added after it). Markets sparklines, the Index, Leading and Trailing cards and the 1H/4H charts are filled on first paint.
+  - **Longer ranges:** 1D asks for 300-second steps and 1W/1M for 3600-second steps over at most 7 days less one hour (the route refuses a `from` exactly 7 days back). Each range is fetched once and kept for 5 minutes, shared by every asset page.
+  - **Line choice:** a chart shows estimates when they cover at least as much time as the settled publications or hold more points (`preferEstimates`); settled publications stay as dots. When the API holds less than the range, the chart says how much it covers.
+  - **Unchanged:** market lines still move once a minute and only the position's unit value and worth move every second. The history route has no unit values, so position charts still start from the previews the tab receives.
+  - **Verified:** against `https://api.getrelative.trade` in the dev server: BTC and ETH 1H, 4H, 1D and 1W open filled (the API held about 11 hours of previews), Markets sparklines filled on first paint. 53 web tests and the type check pass. Not checked with a connected wallet; not deployed to Vercel.
+- **Rules for agents:** Do not fetch preview history on a timer or per second; fetch it on load and on a range change. A malformed or missing step stays a gap; never fill or average it. History points are estimates like previews.
+- **Refs:** commits `32faa31`, `a124d1a`.
+
+### 2026-10-23 · Godwin (Claude Code) · Web app offers only USDC
+
+- **Area:** `apps/web`.
+- **What:** Godwin decided only USDC (Circle's devnet USDC, the pool's primary mint) is allowed in the web app. The tUSDC choices are removed: the swap card's mint picker, the asset page's "Pay with" tUSDC button and the portfolio's "Receive as" picker. Buys, refunds and withdrawals no longer send `collateralMint`, so the app API builds them against the primary mint. `Market.collaterals` and `collateralsOf` are gone. The landing page now says "devnet USDC" instead of "test USDC". Supersedes the second-mint part of Godwin's 2026-10-23 "Web app on pool 2 with live estimates; deployed" entry. 47 web tests and the type check pass; checked in the dev server against the live API.
+- **Rules for agents:** Do not offer the test mint (`5rpGrekf…wV3X`) or a mint picker in `apps/web`.
+- **Open:** Only the web app changed. Pool 2 still has a second vault on chain, and the app API, signer, SDK and program still accept `collateralMint`/`secondaryCollateralMint` (Joel and Peter); removing tUSDC there is their decision. Not deployed to Vercel.
+- **Refs:** commits `c0ac913`, `c8e25cc`.
+
+### 2026-10-23 · Godwin (Claude Code) · Correction: web test count
+
+- **What:** Corrects the 2026-10-23 "Web app offers only USDC" entry: 51 web tests pass, not 47. Nothing else in that entry changes.
+
+### 2026-10-23 · Godwin (Claude Code) · Market charts move the current minute live
+
+- **Area:** `apps/web` (`src/lib/estimate.ts`, `src/components/asset-chart.tsx`, `src/components/live.tsx`).
+- **What:** Godwin decided market charts should work like an exchange chart. Finished minutes stay one fixed point each, and the minute in progress follows every new preview (`withLiveMinute`). The end of the line and the last candle therefore move every second and always match the figure on the card. Card and Markets sparklines draw finished minutes plus the latest value. Supersedes the "market line charts move once a minute" rule in Godwin's 2026-10-23 "Web app on pool 2 with live estimates; deployed" and "Web app charts open filled from preview history" entries. Verified in the dev server against the live API: on the ETH price chart the last value changed every 1–2 seconds within one minute and matched the Price card each time, in line and candle mode. 54 web tests and the type check pass. Not deployed to Vercel.
+- **Rules for agents:** Never rewrite a finished minute; only the minute in progress may change. Do not fetch anything extra for this: it reuses the previews the stream already delivers.
+- **Refs:** commit `c113255`.
+### 2026-10-23 · Peter (Codex) · Adaptive settlement deadline fix verified
+
+- **Area:** Rust publisher execution, scheduling and diagnostics.
+- **What:** A real Basic test deposit exposed `CommitDeadlinePassed` failures. Refresh price-selection time after authoritative reads; remove redundant post-simulation and pre-broadcast reads while preserving the final pre-signing nonce, fee and custody guard. Reuse validated publication archives and rebuild expired unsigned drafts without a fatal restart. Preserve signed-transaction uncertainty until resolved.
+- **Verification:** 130 isolated native tests and 174 tests with the unfinished inclusion changes pass. Peter explicitly approved the scoped source/log commits and rollout. The five-second price limit, contracts and signing permissions are unchanged.
+- **Open:** Committed Linux build, live installation and successful trade verification remain required. The replacement 08:00–12:00 UTC Epoch queued two lots but its diagnostic runner timed out awaiting execution; this is not a passed lifecycle. Preserve its original closing timestamp and existing lots.
+- **Refs:** `apps/cox-publisher/native/src/executor.rs`, `apps/cox-publisher/native/src/worker.rs`; source commit `490a285`.
+
+### 2026-10-23 · Peter (Codex) · Real Epoch test stopped before entry construction
+
+- **Area:** Devnet Epoch `FN5K1VRfnvA1EyFMA3aa6mnpmBVchEXCPiBZdrzaktcq`, private lifecycle runner and existing deployment record.
+- **What:** The 00:00–04:00 UTC test failed at 00:00:05 before any transaction was constructed: raw IDL `test_vault` was looked up in a camelCase account map. Corrected the runner to use Anchor-normalized `program.idl.instructions`; syntax and real-IDL queue encoding checks pass. Preserved the failed runner/result. Finalized audit at slot 514134697 confirms nonce 0, no lots, all Epoch liabilities and both vaults zero, and the owner's original 999601 test-collateral units unchanged. Publisher/preview remain active. Removed the temporary VM wallet copy after verifying its local original and removed the temporary follow-up.
+- **Rules for agents:** This is a failed live lifecycle verification, not successful closing/payout/withdrawal evidence. Do not insert late entries, alter this Epoch's timing or replace its closing timestamp. The corrected runner was installed but not restarted. A new future four-hour run is required before passing the live Epoch gate.
+- **Open:** Live execution, exact closing, payout and withdrawal verification remain unproven. Deployment-record and agent-log commits require approval; keep the log commit separate. No API/UI, operator/admin keys or contract was changed by this follow-up.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`; private `.cox/epoch-00-live-failed-result.json`, `.cox/epoch-lifecycle-runner.cjs`.
+
+### 2026-10-23 · Peter (Codex) · Deadline release restored live execution
+
+- **Area:** Rust publisher release and existing devnet deployment record.
+- **What:** Approved source `490a285` and separate log `90d4def` were rebased onto the team's current `working` branch and pushed. Installed release `90d4deff3e344a7a88d1069e306bc93c067b7f2a`, Linux SHA-256 `fd8d427f125bcd8e14d04ea361dabcee00806211359dca3b07b29d603fc8d773`, preserving configuration and the previous release for rollback. No contract or signer binding changed. Refunded expired Basic diagnostic nonce 3 in full.
+- **Verification:** Fresh Basic nonce 5 deposit, nonce 6 redemption and withdrawal finalized through sequences 7–8, charging 20 and 19 test-collateral units. Final custody and liabilities both equal 5,000,431 units; the owner retains no test-position units, locks or payable. Other users' positions remain in the pool. Both already-queued replacement Epoch lots executed at 10:14:58 UTC with 30 references each; custody 200,000 equals net stakes 199,960 plus held fees 40.
+- **Open:** Exact 12:00 UTC Epoch closing, candidate payouts and withdrawals remain unverified. The failed 08:05 diagnostic report is preserved; recovery adds no entries. These results do not establish subsecond end-to-end settlement.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`; private `.cox/deadline-fixed-basic-roundtrip.json`, `.cox/event-driven-basic-refund.json`.
+
+### 2026-10-23 · Peter (Codex) · Dynamic contract SDK and signer foundation verified
+
+- **Area:** Basic contract, generated IDL, client SDK and signer dynamic bindings; prepared source only.
+- **What:** Prepared schema-5 in-place migration and immutable universe versions, stable classes/origins, scheduled inclusion and bounded snapshot preparation. CRYPTO remains class 30; this release supports at most 255 underlying assets plus CRYPTO. SDK reads zero-pad older positions and decode version-4 publications. Strict dynamic signer bindings and staged Epoch snapshots are opt-in; no live binding or contract changed.
+- **Verification:** Host 46, SDK 88, signer 68, compiled devnet 56 and production 53 tests pass (one existing ignored test per compiled suite). Devnet artifact SHA-256 `c9b4892051951e53f992100eeae36638dd64de32895a4c31cd5042df7dc0d276`. Captured-state rehearsal preserved sequence 4, one position, three requests and custody; local signature verification was disabled for rehearsal, so this is not a live signing proof.
+- **Rules for agents:** Preserve current positions and custody. Preparation phases 4–6 and canceled phase 7 are not committed financial state. Joel must finish versioned manifest/history/cache integration before live activation. Re-capture current state before migration; the old rehearsal capture is not a current predecessor.
+- **Open:** Scoped commit approval, real Epoch lifecycle pass, signer rollout, fresh-state rehearsal and operator-approved live inclusion. LIT is the selected candidate, not an active asset.
+- **Refs:** `packages/cox-client/README.md`, `apps/signer/README.md`; contract and SDK tests.
+
+### 2026-10-23 · Peter (Codex) · Native inclusion transition and recovery prepared
+
+- **Area:** Rust publisher, methodology, previews and backup recovery; prepared source only.
+- **What:** Added validated candidate preparation, exact-boundary signed Pyth capture, immutable predecessor-linked receipts, confirmed schedule checks and staged transition execution using the existing signer/checkpoint. Preserve global benchmark continuity and permanent origins; freeze each Epoch's roster and each executed 30-asset basket. Missing boundary data requires explicit rescheduling. Staged snapshots and receipts join recovery; old-universe preview export stops at the boundary.
+- **Verification:** Integrated native suite passes 174 tests, including 255-asset capacity, recovery, signer/lineage guards and staged snapshot behavior. Worst-case request is approximately 2.74 MB and stored journal 5.90 MB. LIT Pyth Pro feed 2921 was validated with signed one-second data; its proposed class is 31 and it has no invented mint.
+- **Rules for agents:** Before expanded activation raise backup `max_file_bytes` to 16 MiB; the deployed 1 MiB setting is insufficient. Historical signer keys unavailable after restart fail closed. Benchmark computation remains operator-attested. Neither the dynamic contract nor this prepared runtime has been deployed.
+- **Open:** Scoped source/log approval and release gates described in the publisher README; no live LIT approval, schedule or activation yet.
+- **Refs:** `apps/cox-publisher/README.md`, `packages/cox-methodology/README.md`; native inclusion/capacity tests.
+
+### 2026-10-23 · Joel (Claude Code) · App API ready for pools that add assets (not deployed)
+
+- **Area:** `apps/app-api`, `packages/app-api`; branch `working`.
+- **What:** Peter's 2026-10-23 "SDK ready on working" request, on SDK `3807cdb`.
+  - **Manifest:** methodology schema 3 is read with `readDynamicManifest`. Each asset's class, Epoch id and Pyth feed come from its instrument. `CRYPTO` stays class 30, and LIT would be class 31 and Epoch asset 30.
+  - **Publications and requests:** every publication is decoded with the methodology its own state names, loaded from chain by digest and kept in memory, so history survives a methodology change. Schema 3 requests use `fromId`/`toId`, with 65535 as no class.
+  - **Batches:** only batch phase 2 counts as committed, so phases 4 to 7 are already ignored.
+  - **Positions:** read through the SDK's `committedPosition`, which pads older positions with zero units.
+  - **Trades on pool schema 5:** every transaction starts with a 256 KB heap frame. Trades use `deposit_v2`, `switch_v2` and `redeem_v2`, and quotes use `quote_request_v2`. Submission accepts the V2 instructions (fee version in their last 8 bytes) and `initialize_dynamic_position` and `grow_dynamic_account`.
+  - **Position preparation:** new `POST /v1/transactions/prepare-position` (`buildPreparePosition`) creates or grows a wallet's position until it fits; it answers 409 `NOTHING_TO_DO` when ready. Trades on a too-small position are refused with that instruction.
+  - **Methodology change:** if the pool switches methodology, the process exits with "cox pool methodology changed" and its supervisor restarts it with the new list.
+  - **Fixture:** only its source hash changed (`b5c42f14…`). A `cox.exe` rebuilt from Peter's current crates gives the same economics.
+  - **Verified:** 100 app API tests pass, including a 31-instrument manifest built with the SDK's encoder, V2 builds, preparation and relay. Godwin's web app type-checks.
+- **Rules for agents:** never derive a class from list position on a schema 5 pool; use the methodology's class table. Do not deploy before Peter's live Epoch verification and his go-ahead for the dynamic contract.
+- **Open:**
+  - **Peter:** a live schema 5 pool to verify against. Historical manifest loading is covered by code but has no test with two real methodologies yet.
+  - **Godwin:** call `prepare-position` when a trade asks for it.
+- **Refs:** `apps/app-api/README.md` (Pools that add assets), commits `79b5233`..`60820f4`.
+
+### 2026-10-23 · Godwin (Claude Code) · Web app trades any class directly with USDC
+
+- **Area:** `apps/web` (`swap-form.tsx`, `trade-form.tsx`, `position-view.tsx`, `portfolio-view.tsx`, Swap and $CRYPTO pages).
+- **What:** At Peter's request, the web app uses direct entry (`product.md` version 15): USDC goes straight into the chosen class and straight back out, one request and one fee. The Swap card picks any of the 30 assets or $CRYPTO in both directions (`buildDeposit`, `buildRedeem`). On coin pages, Sell now receives USDC by default (`buildRedeem`), with $CRYPTO as a switch; Buy is unchanged (USDC by default). Cash out is on every Portfolio row and position page, not only $CRYPTO. The $CRYPTO page and $CRYPTO position page show the swap card fixed to $CRYPTO. Supersedes the rules in Godwin's 2026-10-11 "Web app: swap for CRYPTO, then buy and sell assets with CRYPTO" and "Web app on the real-time stream" entries that USDC enters and leaves only through $CRYPTO and that redeeming is offered only for $CRYPTO. 54 web tests and the type check pass; the Swap and ETH pages were checked in the dev server against the live API without a wallet.
+- **Rules for agents:** $CRYPTO is the benchmark and one holdable class, not a required step into or out of a coin. Transactions still come from the app API; the web app does not import `@cox/client/swap`.
+- **Open:** No direct sale to USDC or swap into a coin class has been signed with a real wallet. Not deployed to Vercel.
+- **Refs:** commit `a106a11`, `apps/web/README.md` (Swap, buy and sell).
+
+### 2026-10-23 · Godwin (Claude Code) · Faucet page grants 20 tUSDC
+
+- **Area:** `apps/web` (`src/app/faucet-actions.ts`, `src/components/faucet-panel.tsx`, `src/lib/faucet.ts`).
+- **What:** At Peter's request, step 3 of the Faucet page is split in two. Step 3, "Get 20 tUSDC", mints 20 tUSDC (`5rpGrekf…wV3X`) to the connected wallet from a server action signed by `TUSDC_FAUCET_SECRET_KEY`, creating its token account if needed. Step 4 is the Circle USDC link. Godwin decided each wallet can claim twice in any 24 hours. Each grant carries the memo `relative-faucet:<wallet>`, and the limit is counted from the faucet key's last 1,000 transactions on chain, so it needs no database. The balances box shows tUSDC. 58 web tests and the type check pass; the page was checked in the dev server without a wallet.
+- **Rules for agents:** The faucet key must never be the registry admin key (`4rCo36GY…Pp9N`, tUSDC's mint authority today) and must never get a `NEXT_PUBLIC_` name. A claim refuses to send unless the key is tUSDC's mint authority.
+- **Open:** Peter: a faucet-only key that holds tUSDC's mint authority, funded with devnet SOL; Godwin sets it on Vercel before deploying. No claim has been sent yet. The site still trades only USDC, so tUSDC from the faucet cannot be used on Buy or Swap until that changes.
+- **Refs:** commit `39f94cf`, `apps/web/README.md` (Faucet page, Secrets).
+
+### 2026-10-23 · Godwin (Claude Code) · Faucet balances moved to the wallet menu
+
+- **Area:** `apps/web` (`faucet-panel.tsx`, `wallet-button.tsx`, `src/app/faucet-actions.ts`).
+- **What:** At Godwin's request the Faucet page no longer has a balances card. The wallet menu (connected state) shows devnet SOL, USDC and tUSDC, read in one `getMultipleAccountsInfo` call whenever the menu opens. The server action `faucetBalances` is replaced by `faucetClaims`, which returns only the claims left. Qualifies the balances part of Godwin's 2026-10-23 "Faucet page grants 20 tUSDC" entry. 58 web tests and the type check pass; the wallet menu was not checked with a connected wallet.
+- **Refs:** commit `946a6cb`.
+
+### 2026-10-23 · Godwin (Claude Code) · Faucet test collateral as one step
+
+- **Area:** `apps/web` (`faucet-panel.tsx`).
+- **What:** At Godwin's request the Faucet page has three steps. Step 3, "Get test collateral", offers tUSDC (the 20-token claim) and devnet USDC (link to Circle's faucet) side by side, saying both work as collateral for testing. Supersedes the separate steps 3 and 4 in Godwin's 2026-10-23 "Faucet page grants 20 tUSDC" entry.
+- **Open:** The page says tUSDC works for testing, but Buy and Swap still send only USDC. Until they accept tUSDC again, tUSDC can only be used outside the site.
+- **Refs:** commit `8a1a425`.
+
+### 2026-10-23 · Godwin (Claude Code) · Faucet page redesigned as a token picker
+
+- **Area:** `apps/web` (`faucet-panel.tsx`, Faucet page).
+- **What:** At Godwin's request, the Faucet page follows the layout of Circle's faucet. Three token cards (tUSDC, USDC, SOL), then the network (Solana Devnet), the wallet address and one button. tUSDC sends 20 tUSDC; USDC and SOL copy the address and open Circle's or Solana's faucet. Without a wallet the button opens login. Supersedes the numbered steps in Godwin's 2026-10-23 "Faucet test collateral as one step" entry. Checked at desktop and phone widths in the dev server without a wallet.
+- **Refs:** commit `70d2fda`.
+
+### 2026-10-23 · Godwin (Claude Code) · Faucet requires SOL before collateral
+
+- **Area:** `apps/web` (`faucet-panel.tsx`, `src/app/faucet-actions.ts`, `MIN_GAS_SOL` in `src/lib/config.ts`).
+- **What:** At Godwin's request, a wallet must hold at least 0.01 devnet SOL before the Faucet page lets it claim tUSDC or open the Circle USDC faucet. Below that, the page selects the SOL card, marks it "Start here", and locks the other two buttons ("Get SOL first"). `claimTestTokens` also refuses below the minimum with code `NO_GAS`. `faucetStatus` (replacing `faucetClaims`) returns the SOL balance and claims left, and is read again whenever the tab gets focus. The Circle link is only gated in the page, since Circle's site cannot be controlled. Not checked with a connected wallet.
+- **Refs:** commit `f2b3238`.
+
+### 2026-10-23 · Godwin (Claude Code) · Epochs page in the web app
+
+- **Area:** `apps/web` (`src/app/(app)/epochs`, `src/components/epochs-view.tsx`, `src/lib/epoch.ts`, Epoch intents in `src/lib/requests.ts` and `src/app/actions.ts`).
+- **What:** At Peter's request, `/epochs` (in the menu as Epochs) shows the four-hour Epoch rounds from Joel's `/v1/epochs` routes. A row of round cards, a board of each coin's move against $CRYPTO since the open and its share of the gains (the program's score formula, from the open rather than per entry), an entry box (`epoch-entry`, basket = all 30 tickers) and the wallet's entries with score, payout and withdraw (`epoch-withdraw`). 64 web tests pass. Checked against the live API at desktop and phone width without a wallet; the settled 08:00–12:00 round's board shows ZEC first with 16.9%.
+- **Rules for agents:** Epoch references are on a base of 1 at scale 10^12; preview references are on a base of 100. The page multiplies Epoch closing references by 100 before comparing them.
+- **Open:**
+  - **Joel:** `GET /v1/epochs` and `/v1/epochs/:opensAt` return an empty `universe` for both current rounds. The page falls back to the closing references, then to `/v1/assets`, so an entry's basket comes from the market roster.
+  - **Peter:** no round is taking entries now. Entry and withdraw have not been tried; a sealed upcoming round is needed to test them.
+- **Refs:** commit `909d1e0`, `apps/web/README.md` (Epochs page).
+
+### 2026-10-23 · Godwin (Claude Code) · Epochs page redesigned as a round carousel
+
+- **Area:** `apps/web` (`epochs-view.tsx`, Epochs page).
+- **What:** At Godwin's request, the Epochs page follows PancakeSwap Prediction's layout. Rounds are large swipeable cards centred on the live round, the live card has a countdown ring, pot, entries and Enter round, which turns the card into the entry form. Leaders show as tiles (top 10, toggle for all 30), and the rules sit behind a How it works button. Your entries appear only when the wallet has any. The server passes its clock to the page to avoid a hydration mismatch in the countdown. Supersedes the layout in Godwin's 2026-10-23 "Epochs page in the web app" entry. The live card and entry form were checked with a temporary fake live round (removed before commit); no real entry has been sent.
+- **Refs:** commit `2ff8189`.
+
+### 2026-10-23 · Godwin (Claude Code) · Epochs page in a three-column market layout
+
+- **Area:** `apps/web` (`epochs-view.tsx`, Epochs page).
+- **What:** At Godwin's request, the Epochs page follows Polymarket's Combos layout. Rounds in a left column (tabs on narrow screens), the selected round's coins in the middle grouped into "Ahead of $CRYPTO" and "Behind $CRYPTO" with a Back button each and a coin search, and a sticky entry slip on the right ("Pick 1 coin", stake, fee, enter) above the wallet's entries. On phones the slip is a bottom sheet once a coin is picked. Supersedes the carousel in Godwin's 2026-10-23 "Epochs page redesigned as a round carousel" entry. Checked at 1600px and phone width with a temporary fake live round, removed before commit; no real entry has been sent.
+- **Refs:** commit `cf9bfd8`.
+
+### 2026-10-23 · Godwin (Claude Code) · Web faucet minting removed; tUSDC waits for the faucet service
+
+- **Area:** `apps/web` (`src/app/faucet-actions.ts`, `faucet-panel.tsx`, `src/lib/config.ts`; `src/lib/faucet.ts` deleted).
+- **What:** Following Peter's 2026-10-23 faucet emails (mint authority stays with the admin; claims come from faucet wallet `EXdRi1ko…A9e1` through a `devnet-faucet` signer role that only Joel's Cloud Run API may call, after a signed ownership challenge), the web app no longer mints tUSDC. `claimTestTokens`, `TUSDC_FAUCET_SECRET_KEY` and the memo-based claim count are removed. The tUSDC card stays on the Faucet page with a disabled "tUSDC claims not open yet" button; the page opens on USDC; the 0.01 SOL requirement now applies only to the Circle USDC button. Supersedes the claim parts of Godwin's 2026-10-23 "Faucet page grants 20 tUSDC" and "Faucet requires SOL before collateral" entries.
+- **Rules for agents:** The web app must hold no faucet or mint key. tUSDC claims go through Joel's API once Peter verifies the faucet signer.
+- **Open:** Joel: the typed faucet API contract (challenge, eligibility, claim, status). Godwin: Get test funds UI against it, and a tUSDC option on Buy and Swap.
+- **Refs:** commit `ad94e33`.
+
+### 2026-10-23 · Godwin (Claude Code) · Epochs page behind EPOCHS_ENABLED
+
+- **Area:** `apps/web` (`src/app/(app)/epochs/page.tsx`, `epochsEnabled` in `src/lib/config.ts`).
+- **What:** At Godwin's request, `/epochs` shows a "Coming soon" card unless the server variable `EPOCHS_ENABLED` is `true`; then it shows the full Epochs page. Off by default everywhere, including local development and production. With the flag off the page makes no Epoch API calls. The menu item stays. Checked in the dev server both ways.
+- **Rules for agents:** Do not set `EPOCHS_ENABLED` on Vercel production, or in shared local defaults, until Godwin approves the Epochs page for users.
+- **Refs:** commit `ead6681`, `apps/web/README.md` (Configuration, Epochs page).
+
+### 2026-10-23 · Godwin (Claude Code) · Epochs on in local development
+
+- **What:** At Godwin's request, `epochsEnabled` in `apps/web/src/lib/config.ts` returns true whenever `NODE_ENV` is `development` (`pnpm dev`), so Epochs works on a local machine with no setting. Deployed builds still show "Coming soon" unless `EPOCHS_ENABLED=true`. Qualifies Godwin's 2026-10-23 "Epochs page behind EPOCHS_ENABLED" entry, which had local development off by default.
+- **Refs:** commit `5a09164`.
+
+### 2026-10-23 · Godwin (Claude Code) · Epoch page reworked to Peter's design brief (pass 1)
+
+- **Area:** `apps/web` (`epochs-view.tsx`, `src/lib/epoch.ts`).
+- **What:** Pass 1 of Peter's 2026-10-23 "Relative Epoch — comprehensive visual direction" email, on the current API. Removed the share-of-gains odds buttons, the "scores X% if it ended now" hint and the "led the round" card. Added the Basic / Epoch switch, a clock strip (date, UTC window, status, countdown, local close time, previous/next), relative moves since Epoch start labelled as live estimate, paused or closing reference, an entry panel with backed asset, 30-asset basket summary, stake with wallet balance, held fee, net stake and a Review entry step before the wallet, the Net stake pot with queued stake kept apart, the settlement timeline (Closing at zero, not Settled), a How your payout works panel, and My entries with Pending / Active / Withdrawable / History filters and each entry's execution basis. Shows score and payout only when the API supplies them; computes no live payout. Still on only in local development (`pnpm dev`); deployed sites show "Coming soon". Checked with a temporary fake open round at desktop and phone width; no real entry sent.
+- **Open:**
+  - **Joel:** `universe` is still empty in `/v1/epochs`; charts per Epoch and per entry need reference series (one-second preview history only covers an hour); recovery details (void deadline, refund reason) are not in the API.
+  - **Godwin:** pass 2 (chart, entry detail view, basket editor once a universe exceeds 30, design frames if Peter wants them).
+- **Refs:** commit `f81b221`, `apps/web/README.md` (Epochs page).
+
+### 2026-10-23 · Peter (Codex) · Real four-hour Epoch lifecycle completed
+
+- **Area:** Devnet Epoch `AnBEd8ne65Jmq5MP2dgqmx2KQHCGEz25kqBsmuzd8kjG`, existing deployment record and temporary verification runner.
+- **What:** The 08:00–12:00 UTC Epoch settled against exact oracle timestamp `1792756800`, with no later-price substitution. Both previously queued lots executed at 10:14:58 UTC after the deadline fix; no recovery entries were added. The resume-only watcher completed at 12:00:47 UTC, preserving the original 08:05 timeout report. A fresh confirmed/finalized read independently verified exact closing and recomputed both candidate scores/payouts from the on-chain entry and closing references.
+- **Verification:** Payouts 41,849 and 158,110 test-collateral base units both finalized to the original owner account (slots 514239360/514239370). Returned total 199,959; both lots withdrawn. Remaining custody 41 equals committed fees 40 plus rounding residual 1, with pending stake, active stake, held fees and claims all zero. Publisher remains active with zero restarts. This closes the real lifecycle gate; it does not erase the earlier harness timeout or establish subsecond execution latency.
+- **Rules for agents:** Preserve original and completed verification reports. Remove only the temporary VM test-wallet copy after confirming successful withdrawals; keep the local test wallet and all operator/admin boundaries. Retire the temporary verification follow-up. Joel's API rollout, fresh-state dynamic migration and approved LIT activation remain separate gates.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`; private `.cox/epoch-08-completed-result.json`, `.cox/epoch-08-final-audit.json`.
+
+### 2026-10-23 · Peter (Codex) · Dedicated devnet faucet prepared and funded
+
+- **Area:** Signer/signing role types, isolated faucet configuration, SDK grant builder and public key/funding records. No API/UI source or pool accounting changed.
+- **What:** Peter approved the faucet plan. Created a separate non-exportable Ed25519 KMS key and pre-funded its canonical ATA with 10,000 tUSDC plus 1.25 devnet SOL. Faucet address `EXdRi1koWKTW5cdTR8SdUFVWz7vX7h9dyQJtceswA9e1`; source ATA `A6DGt726ydBHKZB1Jcrrz6u2quphDxwJD37irPkLYHNo`; mint authority remains the admin. Funding finalized with signature `CcT2ndTcC6TuhQGDjYfwrqQv379CvAhNJ2TnQfHVUJAMsN1SkycnfFhpyYN8np3Tn6m5dBDeUzVDb2eDYBT33fv`.
+- **Rules for agents:** Prepared optional `devnet-faucet` role is devnet-only, requires its own KMS key, canonical recipient ATA and one capped checked-token transfer (100 tUSDC), with optional same-user SOL up to 0.01. Confirmed treasury/mint/account checks precede KMS; no minting or authority changes are allowed. Signing requests use `devnet-faucet-claim` and expire within 60 seconds. Existing oracle/default configurations remain compatible. Only the Cloud Run API identity is in the prepared faucet caller list; the shared VM identity and publisher are excluded. VM claims must forward to the Cloud Run handler.
+- **Verification:** Signer 88 and SDK 91 tests pass, including browser bundling, negative policy/account checks, exact-request replay and transient-RPC recovery; signer, SDK and signing-client type checks pass. No faucet signer release has been deployed and public claims remain disabled.
+- **Open:** Scoped commit approval and isolated signer canary/KMS verification. Joel owns ownership challenges, durable cross-instance cooldown/idempotency/limits and low-SOL eligibility; Godwin owns explicit devnet tUSDC and claim UI. Both were emailed. Do not enable claims before the ledger and integration tests pass.
+- **Refs:** `apps/signer/README.md`, `apps/signer/config/dev-faucet.json`, `packages/cox-client/README.md`, `packages/cox/deploy/adaptive-pool-2-devnet.json`.
+
+### 2026-10-23 · Peter (Codex) · Existing test collateral named rlUSD
+
+- **Area:** Existing devnet token metadata, faucet SDK labels and public deployment record.
+- **What:** Peter selected `rlUSD` as the custom test token name and symbol. Created Metaplex metadata `HsSpMTWNvyxrBqRhjWXS6ijnQCbxwz4Di9WD9Bzod9AY` for the existing mint `5rpGrekfBLHdF8PD8eKLzXQPPmhyF7FCKeE1VA5CwV3X`; finalized at 17:13:58 UTC with signature `2XvrqNbPX3nbXAKJMCmUMVMKxjrrBe3Vo1Worcndttod8LEZrsgu49tST6MW4Zvb7PeZas6UoveDM2nu3RVC6mbi`. Independent finalized reads verified name/symbol and unchanged mint bytes, including supply and mint authority. Metadata is mutable with admin update authority; no URI/logo is set.
+- **Rules for agents:** This supersedes `tUSDC` display wording in the earlier faucet entry. Reuse the same mint, custody and six decimals. Circle's official devnet USDC keeps its identity. API/UI implementation remains with its owners; Peter's closeout covers protocol, publisher, SDK and signer. At Peter's request, blockers go directly to Joel without copying Godwin. Public faucet API delivery and UI completion do not block the tested SDK/signer handoff.
+- **Open:** Prepared source/records require scoped commit approval; isolated faucet signer deployment and real grant verification follow the committed release. Dynamic activation remains gated on Joel's deployed consumers and operator approval.
+- **Refs:** `packages/cox-client/README.md`, `apps/signer/README.md`, `packages/cox/deploy/adaptive-pool-2-devnet.json`.
+
+### 2026-10-23 · Peter (Codex) · Fresh dynamic migration rehearsal passed
+
+- **Area:** Read-only current devnet Basic state and local compiled migration verification.
+- **What:** Captured finalized slot 514318053, sequence 8 and 21 accounts. Rebuilt the genesis universe receipt against that predecessor and rehearsed the prepared dynamic program `c9b4892051951e53f992100eeae36638dd64de32895a4c31cd5042df7dc0d276`. Preserved two positions, seven requests, all financial pool fields and both custody accounts. Ten simulated transactions fit the packet limit (maximum 901 bytes); sealing used 338,264 CU and migration 56,500 CU.
+- **Rules for agents:** This replaces the stale sequence-4 rehearsal as the latest captured-state evidence, not as a permanent approval for any later predecessor. No live transaction was submitted, local signature verification was disabled and no live KMS or deployment proof is claimed. Recheck the predecessor immediately before live migration.
+- **Open:** Joel's dynamic API deployment, coordinated protocol/signer/runtime rollout and explicitly approved LIT activation timestamp. Existing balances must remain intact.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`; private `.cox/dynamic-fresh-rehearsal-evidence-20261023.json` and `.cox/dynamic-captured-upgrade-rehearsal-fresh-20261023.json`.
+
+### 2026-10-23 · Peter (Codex) · Publisher quiet-hour and active-window HTTP audit
+
+- **Area:** Read-only archived process counters and current publisher diagnostics.
+- **What:** Existing backup snapshots from 14:01:43 to 15:01:54 UTC increased HTTP attempts by 15, all `getMultipleAccounts` and all safety-triggered. Adjacent quiet windows also increased by 15. The existing 10:23:44–12:07:25 UTC active/Epoch-closing window added 160 calls: active 88, event 5, safety 24, scheduled 21 and stream recovery 22. The audit generated no Solana calls or trades. Current stream is healthy and publisher has zero restarts.
+- **Rules for agents:** Scope is this publisher process only, using archive timestamps as approximate capture boundaries. Do not present these as total account billing, sustained-load benchmarks, gRPC byte measurements or an Alchemy dashboard comparison. Preserve the 20-minute safety policy; no new monitor or polling was introduced.
+- **Open:** Authenticated dashboard comparison and separate gRPC billing are not verified. No authenticated Alchemy browser session was available; native browser inspection was unavailable while the Mac was locked. API/signer/wallet/operator usage must be counted separately before reconciling dashboard totals.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json`; private `.cox/publisher-usage-audit-2026-10-23.json`.
+
+### 2026-10-23 · Peter (Codex) · Isolated rlUSD faucet signer verified live
+
+- **Area:** Signer canary, dedicated API invocation permission and existing public deployment/key records.
+- **What:** Peter approved scoped commits, push and canary verification. Source through `b474325` was built from a committed allowlist excluding private state. All 88 Linux-container signer tests and type checks passed. Deployed zero-traffic revision `eox-signer-faucet-b474325`, tag `faucet-devnet`, image digest `f983e6cf4c8d087ca5424ed9ee2b5518e542010adf433edaf2dd954b047e9403`. Existing default 100% traffic and adaptive tags are unchanged.
+- **Verification:** A one-shot job using only the designated Cloud Run API identity obtained a real KMS signature and finalized a 100 rlUSD plus 0.01 devnet SOL grant to isolated test wallet `EiNseoffGHoty8tXgPVwxcv3WpVWFspdYz73hWFjaYAJ`. Exact replay matched; changed-request conflicts, over-limit grants and oracle-role requests were rejected. Independent finalized audit at slot 514325719 verifies the recipient, treasury 9,900 rlUSD, unchanged mint authority/supply and 5,000-lamport transaction fee. Signature `4JRpdx9RZqwJk4iTDYpvf6qhDsa4Ny2YTFYy4WQMyukRPaqcXbjUsE1og3m3ahhumVUYpcE6dqZ5AhUURvoP3PAs`.
+- **Rules for agents:** Faucet keys remain non-exportable; only the API service account has the faucet role. Publisher/shared VM identities have none. Temporary verification job was removed; test-wallet key stays local. Signer replay is not a wallet cooldown. Public claims remain disabled until Joel's authenticated, durable cross-instance claim ledger/limits are verified.
+- **Open:** Joel's faucet API and dynamic-consumer deployment; approved LIT activation remains separate. Peter's faucet signer/SDK handoff is verified. Dashboard gRPC billing comparison still requires authenticated access.
+- **Refs:** `apps/signer/README.md`, `packages/cox-client/README.md`, `packages/cox/deploy/adaptive-pool-2-devnet.json`; private `.cox/faucet-canary-finalized-audit.json`.
+
+### 2026-10-23 · Joel (Claude Code) · App API for pools that add assets deployed
+
+- **Area:** Cloud Run `cox-app-api-live`, dev VM `cox-app-api-live`.
+- **What:** Supersedes the "not deployed" status in Joel's 2026-10-23 "App API ready for pools that add assets" entry. After Peter's live Epoch pass, both live APIs run `cc1e7d9`: Cloud Run revision `cox-app-api-live-00016-tlz` (image `cox-app-api:cc1e7d9`, 100% of traffic, settings unchanged) and the VM. The archive bucket held history 0 to 8, matching the chain, before the restart.
+  - **Verified on current pool 2 (schema 4):** publications 0 to 8 without gaps, status fresh, vault covered (5,000,431), trading open, fee version 1, change feed `healthy`, previews 1 second old, 30 assets, Epoch routes 200, no warnings logged by the new revision.
+- **Rules for agents:** The schema 5 paths (class table, V2 instructions, `prepare-position`) have only been tested against constructed accounts; check them again on the live pool after Peter's migration.
+- **Open:** Peter: the schema 5 migration and the LIT activation time. Joel: the faucet API (ownership challenge, shared claim ledger, limits).
+
+### 2026-10-23 · Joel (Claude Code) · Devnet faucet API live behind an allowlist
+
+- **Area:** `apps/app-api` (`src/cox/faucet.ts`, `src/cox/document-store.ts`, server, main), `packages/app-api`; Cloud Run `cox-app-api-live`; Firestore database `cox-app-api`; Secret Manager `cox-faucet-ip-key`.
+- **What:** The API side of Peter's 2026-10-23 faucet plan.
+  - **Routes:** `POST /v1/faucet/challenge`, `POST /v1/faucet/claim`, `GET /v1/faucet/status?owner=`, with client calls `faucetChallenge`, `faucetClaim` and `faucetStatus`.
+  - **Grant:** 100 rlUSD, plus 0.01 devnet SOL when the wallet holds under 0.005, built with Peter's `devnetFaucetInstructions`.
+  - **Ledger:** challenges, wallet cooldowns, daily budgets and claims are kept in Firestore. One transaction uses the challenge, starts the 24-hour cooldown and counts the per-IP (3) and global (50) daily budgets.
+  - **Unclear sends:** signed bytes are saved before broadcast. An unclear send or confirmation is checked on chain before the wallet can claim again.
+  - **Deployed:** revision `cox-app-api-live-00021-cmn` (image `cox-app-api:67670d1`) with `COX_FAUCET_ENABLED=false` and one allowlisted test wallet, `AfXvGQpYcZwc7MWBPw9HW7TRsMXx4bL6sqbU6huxQYsN`. The signer endpoint and audience are Cloud Run settings only.
+  - **Verified on devnet:**
+    - One claim finalized at slot 514360859 (signature `4QBoB5kL…rVSUz5`), confirmed in 4.5 s.
+    - The wallet holds 100 rlUSD and 0.01 SOL; the faucet treasury went from 9,900 to 9,800 rlUSD.
+    - A second claim got 429 `FAUCET_COOLDOWN` with `retry-after`, and a wallet off the allowlist got 409 `FAUCET_DISABLED`.
+    - Two earlier attempts on `00018-bz9` were signed but never sent, because the API compared the signer's base64 signature as base58 (fixed in `5cd66e9`). Both were released, with no cooldown or budget kept.
+- **Rules for agents:**
+  - The visitor's address is the first `X-Forwarded-For` entry, which the gateway sets. The trade POST limit uses the last entry, Cloudflare's, so it may be shared by every gateway visitor; this is still unchecked.
+  - Never add a timer that reads wallets or the chain for the faucet.
+- **Open:**
+  - **Godwin:** the Get test funds UI against `apps/app-api/README.md` (Devnet faucet).
+  - **Peter:** approval to open claims (`COX_FAUCET_ENABLED=true`).
+  - **Joel:** set `COX_FAUCET_FORWARD_URL` on the VM API. Secret version 1 of `cox-faucet-ip-key` holds a stray carriage return and is unused; version 2 is live.
+- **Refs:** `apps/app-api/README.md` (Devnet faucet), commits `25ee894`..`67670d1`.
+
+### 2026-10-23 · Joel (Claude Code) · VM API forwards faucet routes
+
+- **Area:** `deploy/dev/cox-app-api-live.service`, dev VM `cox-app-api-live`.
+- **What:** Closes the VM forwarding item in Joel's 2026-10-23 "Devnet faucet API live behind an allowlist" entry. The VM API runs `30be7ac` with `COX_FAUCET_FORWARD_URL=https://api.getrelative.trade`. It holds no faucet signer settings and passes every `/v1/faucet/*` request to the public live API. Verified on the VM: status returns the test wallet's confirmed claim from Cloud Run, and a challenge for a wallet off the allowlist returns `FAUCET_DISABLED`. All publications and the change feed are served as before.
+- **Rules for agents:** Calls through the VM reach Cloud Run through the gateway, which counts them under the VM's own address for the per-IP limit. That is acceptable because the VM API is reachable only through SSH tunnels.
+- **Refs:** commit `30be7ac`.
+
+### 2026-10-23 · Peter (Codex) · Hourly UTC publisher refresh prepared
+
+- **Area:** Rust publisher chain work planning and existing scheduling documentation.
+- **What:** Peter requested a `:00:00 UTC` push so Basic's committed ledger does not remain idle for many hours. Interpreted as every `HH:00:00 UTC`. Added a future Basic publication task derived from its last committed price timestamp, preserving UTC alignment after trades. After downtime, missed hours collapse into one current refresh rather than historical publication replay. No separate HTTP loop, contract change or signer permission is introduced.
+- **Rules for agents:** Hourly scheduling targets a wakeup, not guaranteed on-chain inclusion at the exact second. Use fresh eligible prices; keep exact Epoch closing timestamps and never substitute later closing prices. Paused pools remain paused, accepted batches drain first, and normal pending work retains the one-second cadence. The 20-minute safety reconciliation stays unchanged. No API/UI change belongs in this task.
+- **Open:** Scoped source and separate log commits require approval before building and redeploying the publisher. Live hourly verification remains required; this source is not deployed. Dynamic inclusion activation remains separately gated.
+- **Refs:** `apps/cox-publisher/native/src/chain.rs`, `apps/cox-publisher/README.md`; offline native tests pass.
+- **Verification:** All 176 native tests pass, including UTC alignment from a nonaligned origin, idle wakeup, missed-hour coalescing, pause/stage preservation and exact Epoch closing priority when an hourly refresh is also due. Final diff whitespace check passes.
+
+### 2026-10-23 · Peter (Codex) · Confirmed clock bounds hourly publication prices
+
+- **Area:** Native chain reader, price-selection guard and focused publisher regressions.
+- **What:** Approved hourly source/log commits `c874eeb`/`cf2ecf8` were pushed and built, but live unsigned simulation rejected the latest Pyth observation with `TooEarly` (6011). Rolled back to healthy `90d4def` before any signing or broadcast. A read-only reproduction used observation/wall timestamp 1792788568 while confirmed Solana Clock was 1792788567; the contract rejection was correct. Prepared a price-selection ceiling from the confirmed Clock sysvar, appended to an existing account batch with no additional RPC call or loop.
+- **Rules for agents:** Keep the five-second wall-time price limit and final signing/nonce/fee guards. Use actual archived signed observations at or before the confirmed clock; never restamp a price. Exact Epoch closing waits for the clock and retains its predefined price timestamp. Missing, malformed, future or stale clock data fails closed. Clock bytes stay outside the financial change digest, avoiding price-only cache invalidations. The failed hourly build is not the active release and is not verified-success evidence.
+- **Open:** Corrected committed build, guarded rollout and real publication/idle verification remain required under Peter's approved hourly rollout. No contract, signer permission, API, UI or inclusion activation changed.
+- **Refs:** `apps/cox-publisher/native/src/chain.rs`, `worker.rs`, `executor.rs`; private `.cox/hourly-vm-input-simulation.txt`, `.cox/hourly-rollout-failure.json`.
+- **Verification:** Final native suite passes all 182 tests, including malformed/stale/future Clock, ceiling violations, unchanged wall-time freshness and exact closing wait. Diff whitespace check passes.
+
+### 2026-10-23 · Peter (Codex) · Hourly UTC publisher refresh verified live
+
+- **Area:** Native publisher rollout, existing README and pool 2 deployment record.
+- **What:** Deployed approved source `acd9f15`, Linux SHA-256 `06851d9a983c0beb1975d89d5f2b4d021d65dd66a75985e79071ae905d0fee79`, preserving configuration and runtime identity. Finalized Basic publication 10 uses the exact 21:00:00 UTC price cutoff and committed at 21:00:20 UTC. API indexed sequence 10 with custody and ledger both 5000431; units, fees, liabilities and request nonce are unchanged. Both services have zero restarts. All 182 native tests pass.
+- **Rules for agents:** Hourly scheduling is live, not a subsecond commitment guarantee. The shared publisher returns to idle: local physical HTTP counters stayed at 106 from 21:00:47 through 21:01:18 UTC. The cycle logged three rejected sendTransaction calls before successful commitment. Keep the 20-minute safety reconciliation and confirmed clock guard; no contract, signer permission, API or UI rollout accompanied this change. Inclusion remains unactivated.
+- **Correction:** Supersedes the no-signing/no-broadcast statement in the earlier 2026-10-23 "Confirmed clock bounds hourly publication prices" entry: later journal review showed sendTransaction attempts and finalized publication 9 at 20:41:21 UTC before this corrected rollout. Do not describe the earlier attempt as having no transaction side effects. Publication 10 independently verifies the corrected release.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json` nativeRuntime.hourlyRefreshRollout; `apps/cox-publisher/README.md`.
+
+### 2026-10-23 · Peter (Codex) · Midnight LIT dynamic release prepared
+
+- **Area:** `apps/signer/config/dev-dynamic.json`, committed dynamic Basic source and fresh upgrade evidence.
+- **What:** Peter approved LIT activation at 2026-10-24 00:00:00 UTC (01:00 Lagos). Rebuilt committed Basic source with pinned SBF v1.48 and devnet collateral support; reviewed SHA-256 `4c63f6955546438346309883fa06ed163a83c6bda432cf36b728e168e12a6ba1`. All 57 compiled tests pass, including migration of freshly captured sequence 10 with two positions/seven requests and unchanged financial fields. Prepared disabled dynamic signer configuration with original identities, source methodology, caller/key boundaries and limits; 29 instruction and four combined-shape policy checks pass. Epoch executable is unchanged; preserve the live hourly/confirmed-clock Rust publisher.
+- **Rules for agents:** Enable only the isolated dynamic publisher route after committed-source release review. Keep admin/upgrade keys outside KMS runtime and off the VM. No LIT activation before the approved midnight boundary; missing qualifying boundary data requires explicit rescheduling. Billing verification remains uncommitted under Peter's separate instruction.
+- **Open:** Commit approval for this required signer configuration, coordinated devnet upgrade, migration, backup 16 MiB limit, scheduled inclusion and live preservation/roundtrip verification. Prepared evidence is not live success.
+- **Refs:** `apps/signer/config/dev-dynamic.json`; private `.cox/reviewed-dynamic-lit-20261023.json`, `.cox/dynamic-captured-upgrade-rehearsal-lit-reviewed-20261023.json`, `.cox/signer-dynamic-lit-tests.json`.
+
+### 2026-10-23 · Joel (Claude Code) · Devnet faucet open to the public
+
+- **Area:** Cloud Run `cox-app-api-live`.
+- **What:** Peter asked (2026-10-23 16:27, team chat) for the faucet to be public, not allowlisted. Revision `cox-app-api-live-00022-k2k` sets `COX_FAUCET_ENABLED=true`; image and every other setting are unchanged from `00021-cmn`. Supersedes the allowlist-only status in Joel's 2026-10-23 "Devnet faucet API live behind an allowlist" entry. Verified: the startup log reports the faucet open, a wallet never on the allowlist gets `enabled: true` and a challenge, and the API stays fresh (publication 10, change feed healthy, vault covered). No extra claim was made.
+- **Rules for agents:** The limits still apply to everyone: one claim per wallet per 24 hours, 3 per visitor address and 50 in total per UTC day. The treasury held 9,800 rlUSD after the verification claim, about 98 claims.
+- **Open:** Godwin: the Get test funds UI. Joel: the trade POST limit fix (`b019a0b`) is pushed but not deployed, and the gateway header waits on Peter.
+
+### 2026-10-23 · Joel (Claude Code) · Trade and stream limits count each visitor
+
+- **Area:** `apps/app-api` (`src/cox/server.ts`, `src/main.ts`); Cloud Run `cox-app-api-live`.
+- **What:** Every POST to the live API in a 6-hour sample came from a Cloudflare address, because the trade limit keyed on the last `X-Forwarded-For` entry. Visitors sharing a Cloudflare address shared one 30-per-minute bucket, and one visitor spread across several. Since `b019a0b`, the trade limit, the stream limit and the faucet all key on the first entry, the visitor address the gateway sets from `cf-connecting-ip`. With `APP_API_GATEWAY_SECRET` set, the first entry is trusted only on requests carrying a matching `x-relative-gateway` header; others count under the last entry, which Google sets. Deployed as revision `cox-app-api-live-00024-xwb` (image `cox-app-api:6e4a214`), with the faucet still open. Verified: 45 parallel requests from one machine through the gateway gave exactly 30 accepted and 15 `RATE_LIMITED`, while a request from the VM straight after was accepted. 114 app API tests pass.
+- **Rules for agents:** Until the gateway sends the header and `APP_API_GATEWAY_SECRET` is set, a caller that skips the gateway and calls the Cloud Run address directly can choose its own first entry.
+- **Open:**
+  - **Joel:** create Secret Manager `cox-app-api-gateway-secret`.
+  - **Peter:** have the gateway send `x-relative-gateway` (not to the signer) from Worker secret `GATEWAY_SECRET`.
+  - **Joel, after that:** mount the secret as `APP_API_GATEWAY_SECRET`.
+- **Refs:** `apps/app-api/README.md` (Configuration), commits `b019a0b`, `6e4a214`.
+
+### 2026-10-23 · Joel (Claude Code) · Gateway header verifies the visitor address
+
+- **Area:** `deploy/domains/gateway.mjs`; Cloudflare Worker `relative-service-gateway`; Cloud Run `cox-app-api-live`; Secret Manager `cox-app-api-gateway-secret`.
+- **What:** Closes the open items in Joel's 2026-10-23 "Trade and stream limits count each visitor" entry. Peter asked Joel to make the gateway change himself (2026-10-23 17:41, team chat).
+  - **Gateway:** strips any incoming `x-relative-gateway` header and sets it from Worker secret `GATEWAY_SECRET` for the API and fixture API, not the signer (`636dd3f`). Deployed as Worker version `bc8d02be-6562-40e4-a434-c49c92ee9903`; the secret was copied from Secret Manager without being shown.
+  - **API:** revision `cox-app-api-live-00025-5jj` mounts `cox-app-api-gateway-secret:1` as `APP_API_GATEWAY_SECRET`. The image is unchanged (`6e4a214`) and the faucet is still open.
+  - **Verified:** 45 parallel requests straight to the Cloud Run address, each with a different faked first `X-Forwarded-For` entry, gave 30 accepted and 15 `RATE_LIMITED`. 45 through the gateway a minute later gave the same split. All three domains answer as before (the signer still refuses calls without a token), and the API is fresh with the change feed healthy.
+- **Rules for agents:** Rotate by adding a new secret version, putting it in the Worker first and then pointing Cloud Run at it; while the two differ, gateway visitors count under Cloudflare's address. Never log or commit the value.
+- **Refs:** commits `b019a0b`, `636dd3f`; `apps/app-api/README.md` (Configuration).
+
+### 2026-10-23 · Godwin (Claude Code) · Epoch page rebuilt as a dashboard
+
+- **Area:** `apps/web` (`epochs-view.tsx`).
+- **What:** At Godwin's request, the Epoch page follows a trading-dashboard layout with light use of the Relative orange gradient. Header plus a dismissible status banner. Top row: Epoch clock card (large countdown with dimmed seconds, stage chip, local close time, New entry / Previous / Next), Pot card (net or settlement pot, entries, queued, five-step progress bar) and one gradient card that opens How payouts work. Main column: Relative moves (leading or backed asset as the headline figure, Leader / Laggard / ahead / behind $CRYPTO stats, ranked list capped at 440px with its own scroll) and My entries as a table (asset, Epoch, status, stake, basis, score, payout, withdraw, basket). Side column: Create entry (Back / VS / Against boxes, stake, fee, gradient Review) and the Settlement timeline. Supersedes the layouts in Godwin's 2026-10-23 Epoch page entries; data, routes and entry logic are unchanged. Checked at 1440px and phone width with a temporary fake open round (removed before commit); no real entry sent. Still on only in local development.
+- **Refs:** commit before this entry.
+
+### 2026-10-23 · Godwin (Claude Code) · Epochs live in production
+
+- **Area:** `apps/web`; Vercel project `cox-web`.
+- **What:** At Godwin's request, `EPOCHS_ENABLED=true` is set on Vercel production and `84582fb` is deployed (`cox-op25x9vy0-gef-228639f6`), so <https://getrelative.trade/epochs> shows the full Epoch page instead of "Coming soon". Supersedes the rule in Godwin's 2026-10-23 "Epochs page behind EPOCHS_ENABLED" entry that production keeps the flag off. The payout rules now open as a six-slide carousel. The dashboard uses three columns only from 1280px; narrower screens get two columns and the mobile entry sheet.
+- **Rules for agents:** To hide Epochs again, remove `EPOCHS_ENABLED` from Vercel production and redeploy.
+- **Open:** No real entry, execution or withdrawal has been sent through the app yet. Joel: `universe` and per-entry reference series, as in the earlier Epoch entries.
+- **Refs:** commits `3872099`..`84582fb`.
+
+### 2026-10-24 · Godwin (Claude Code) · rlUSD faucet claims and rlUSD as collateral in the web app
+
+- **Area:** `apps/web` (`faucet-panel.tsx`, `signer.tsx`, `trade-form.tsx`, `swap-form.tsx`, `portfolio-view.tsx`, `src/lib/market.ts`, `config.ts`, `errors.ts`).
+- **What:** At Godwin's request, following Joel's 2026-10-23 faucet entries.
+  - **Faucet:** the Faucet page claims 100 rlUSD through Joel's `/v1/faucet/challenge`, a wallet `signMessage` of the returned text, and `/v1/faucet/claim`, called from the browser so the per-visitor limits see each visitor. Status is read on load, on tab focus and after a claim, never on a timer. The signer context now exposes `signMessage` for wallet-adapter and Privy wallets.
+  - **Collateral:** reverses Godwin's 2026-10-23 "Web app offers only USDC" entry. Buy (coin pages) and Swap offer USDC or rlUSD, sent as `collateralMint`; withdrawals offer both; selling still receives into the shared payable balance.
+  - **Name:** the test mint `5rpG…wV3X` is shown as rlUSD everywhere (`TEST_COLLATERAL`).
+- **Verified:** type check and 63 tests pass. In the dev server, the faucet status call works against the live API, and the Buy, Sell and Swap choices switch correctly. No claim or rlUSD trade has been signed with a real wallet. Not deployed.
+- **Refs:** commits `29a37c4`, `3595d7d`.
+
+### 2026-10-24 · Godwin (Claude Code) · Epoch page describes scoring from each entry's execution
+
+- **Area:** `apps/web` (`epochs-view.tsx`, `src/lib/epoch.ts`).
+- **What:** Peter said the Epoch page described the game wrongly. Checked against `packages/cox-epoch` and his 23 Oct brief; fixed:
+  - **Subtitle:** "Back one coin against $CRYPTO for four hours" is now "Back one coin in a basket of 30. Your entry counts from its execution to the fixed Epoch close." Payouts depend on the basket and other entries, not only on beating $CRYPTO, and an entry runs only from its execution to the fixed UTC close.
+  - **Moves card:** the selected coin is no longer labelled "your pick" with its since-Epoch-start move. While a round is open, a note says moves before a new entry's execution do not count toward it.
+  - **Entry box, explainer and promo card:** the "Back — VS — Against the other 29" layout is now a basket box ("30 coins · 1 backed + 29 comparison"). The text says the score includes the backed coin's own rise.
+  - **My entries:** each entry shows its backed coin's move against $CRYPTO since execution. Expanding it shows all 30 basket moves, from the lot's execution references to the closing references (or the live estimate while open, labelled). `executionReferences` rebases only; no score or payout is computed in the browser.
+  - **Verified:** on the real 23 Oct 08:00 entries, the computed BTC/ETH score ratio (0.26469) matches the contract's payout split (41,849 / 158,110 = 0.26468). Type check and 65 web tests pass.
+- **Rules for agents:** Do not label a since-Epoch-start move as the user's entry result; an entry counts only from its own execution. Do not describe Epoch as a bet against $CRYPTO or as four hours from entry.
+- **Open:**
+  - **Not checked:** the entry box and the per-entry moves have not been seen in a browser. No round was open, and no wallet with entries was connected.
+  - **Not deployed:** this change is not on Vercel yet.
+  - **Joel/Peter:** the 23 Oct 00:00 Epoch (no entries) still reports phase `open` long after its close, so the page shows it as "Closing" indefinitely.
+
+### 2026-10-24 · Godwin (Claude Code) · Epoch page: expired rounds, final results, rlUSD entries
+
+- **Area:** `apps/web` (`epochs-view.tsx`, `src/lib/epoch.ts`, `src/lib/requests.ts`, `src/app/actions.ts`, Epochs page, README).
+- **What:** At Godwin's request, the Epoch page was checked against `packages/cox-epoch` and corrected.
+  - **States:** an Epoch still `open` more than 24 hours after its close shows "Not closed": the program can no longer close it, only void it. It no longer says it is waiting for a closing reference. A draft past its opening shows "Not opened". The moves card shows a live-estimate badge only while the Epoch is open.
+  - **Final results:** the program keeps a score only while an entry is scored, and the API drops the payout once it is withdrawn. Finished entries showed "Score —" and "Not settled". `finalScore` and `finalPayout` now recompute both from on-chain values with the contract's integer arithmetic. On the 23 Oct 08:00 entries they match the on-chain total weight and the recorded payouts 41,849 and 158,110 (`test/fixtures/epoch-2026-10-23-0800.json`).
+  - **rlUSD:** entries can be paid in USDC or rlUSD (`collateralMint`). Withdraw reads both Epoch vaults, because the program pays from the vault matching the destination mint. It takes the payout from a vault that holds all of it, or withdraws part of it when neither vault does.
+  - **Wording:**
+    - Slide 4 now states the all-zero refund.
+    - The review says an entry cannot be cancelled.
+    - The fee shows its cap and when it is refunded.
+    - The moves card says it starts from the opening estimate, since an Epoch has no on-chain opening reference.
+    - The closed-entry panel says whether another Epoch exists, and shows below 1280px too.
+    - An entry pending after the close reads "Not executed · refund due".
+  - **Layout:** the Leader / Laggard / Ahead / Behind row keeps 140px cells and scrolls sideways when the card is too narrow, instead of squeezing them. The "30 coins · 4 hours" chip on the explainer card is removed.
+  - **Verified:** 74 web tests and the type check pass. Both live Epochs were checked in the dev server, and the stats row at 390, 844 and 1440px.
+  - **Deployed:** `3710a40` to production at <https://getrelative.trade> (deployment `cox-mx010dez3-gef-228639f6`). Checked there: the expired 00:00 Epoch reads Not closed and the chip is gone.
+- **Rules for agents:** Keep `finalScore`/`finalPayout` identical to `packages/cox-epoch/src/math.rs`; they replicate committed values and are not estimates. Do not describe an Epoch past its 24-hour closing window as closing.
+- **Open:**
+  - **Not checked with a wallet:** no wallet was connected, so the entries table, the rlUSD entry and the vault-aware withdraw have not been seen with real entries.
+  - **Joel's refund fields:** the web app does not yet use the new `refund`, `closingDeadline` and `voidable` fields or the `epoch-refund` builder (`af8feea`). It computes the closing deadline itself and relies on the publisher's refund cranks.
+  - **Peter:** the 23 Oct 00:00 Epoch (no entries) passed its window at 04:00 UTC on 24 Oct and is still `open` on chain; the publisher has not voided it.
+  - **Joel:** `universe` is empty because the deployed API (image `6e4a214`) reads the top-level `universe`, which `seal_epoch` clears after moving the list into `state`. Joel's fix `9829dba` is on `working` but not deployed. Until it is, the deployed `epoch-entry` builder rejects every basket asset of a sealed Epoch ("not in this Epoch's universe"), so no entry can be built through the API; Godwin emailed Joel on 24 Oct to deploy it. Keeping each lot's final score and paid amount in the API would also let the page stop recomputing them.
+- **Refs:** commits `1488066`..`3710a40`, `apps/web/README.md` (Epochs page).
+
+### 2026-10-24 · Peter (Codex) · Dynamic publication archive recovery fix prepared
+
+- **Area:** Native `publications.rs`, coordinated LIT rollout and existing private release evidence.
+- **What:** Peter replaced the missed midnight activation with 2026-10-24 08:30 UTC. Basic upgraded to reviewed executable `4c63f6955546438346309883fa06ed163a83c6bda432cf36b728e168e12a6ba1`; fresh sequence-22 migration preserved all captured financial fields/custody and the additional deposit. KMS sealed the original 30-asset genesis universe. Exact 08:30 signed capture and boundary publication 23 committed at 08:30:14, but the old archive reader rejected schema 4 and stopped the publisher before LIT activation. Prepared bounded schema-4/dynamic-domain validation through 255 assets, retaining old identity/hash/fee/predecessor checks and strict legacy allocation.
+- **Rules for agents:** Keep the preserved 08:30 prices and accepted boundary; never restamp or substitute later prices. Publisher is intentionally stopped until the corrected committed release is installed. Backup configuration must retain root:cox-publisher 0640 ownership/mode; an atomic update accidentally made it unreadable and preview access was restored. Do not treat captured boundary publication as completed LIT inclusion. Alchemy records remain uncommitted under Peter's instruction.
+- **Verification:** Nine focused archive checks pass, including actual finalized publication 23, protocol-encoded 30/31/32/255-asset records and malformed schema/fee/tail/identity/size rejection. All 185 native tests pass; live recovery remains required.
+- **Refs:** `apps/cox-publisher/native/src/publications.rs`; private `.cox/lit-live-rollout-progress-20261024.json`, `.cox/lit-schema4-publication-live.json`, `.cox/lit-after-boundary-publication.json`.
+
+### 2026-10-24 · Peter (Codex) · LIT inclusion and live roundtrip verified
+
+- **Area:** Basic pool 2, native publisher/signer rollout and existing deployment records/READMEs.
+- **What:** Supersedes the earlier “Dynamic publication archive recovery fix prepared” stopped state. Committed publisher `d798b31` is deployed; exact approved 08:30 UTC signed capture resumed without price substitution. LIT is active in universe version 2: 31 underlying assets, LIT class 31, CRYPTO class 30. Live migration preserved captured positions/requests/financial state/custody, inclusion preserved the benchmark and permanent origins, and the existing Epoch universe and two fixed baskets remain unchanged. Actual SDK 0.1 rlUSD deposit, redemption and owner withdrawal passed at publications 24/25. Cloud archives 23/24 pass object/account hashes and SDK state validation; preview and publisher are healthy. Quiet post-rollout counters stayed at 353 physical HTTP calls across 93 seconds.
+- **Rules for agents:** Keep the isolated dynamic-lit signer route and non-exportable operator key boundary. The live roster has 31 assets; 255 is tested capacity, not a 255-asset live verification. Boundary publication committed at 08:30:14, not subsecond. Alchemy billing records remain uncommitted under Peter's instruction.
+- **Open:** Joel must deploy existing sealed-Epoch universe-reader fix `9829dba`; public Epoch API still returns an empty selection universe. Peter approved the exact brief follow-up and it was emailed to Joel alone. Basic API roster/cache/previews are healthy. No API/UI changes made here.
+- **Refs:** `packages/cox/deploy/adaptive-pool-2-devnet.json` dynamicLitRollout; `apps/cox-publisher/README.md`; `apps/signer/README.md`; 185 native tests, 57 compiled contract tests, 29 individual signer instructions and four combined shapes passed.
+
+### 2026-10-24 · Godwin (Claude Code) · Web app survives a coin joining the market
+
+- **Area:** `apps/web` (`src/lib/view.ts`, Markets, coin, $CRYPTO and landing pages, `src/lib/epoch.ts`, `epochs-view.tsx`, `src/lib/logos.ts`).
+- **What:** LIT joined at publication 26 (09:00 UTC). `/markets`, `/assets/LIT` and `/portfolio/LIT` then showed the down page with "no reference for LIT". The landing board also fell back to its placeholder. The view helpers threw on any publication without the coin.
+  - **Helpers:** a coin's price and reference history now starts at its first publication. A missing price, class or empty history gives no value instead of throwing. `standings` ranks only coins with a reference, and `marketRow` builds a Markets row.
+  - **Markets:** a listed coin with no publication yet shows "No data yet".
+  - **Epoch:** baskets come only from the Epoch's own universe or closing references, never the market list, and an entry needs exactly 30 coins.
+  - **Wording:** the landing page and the $CRYPTO position note no longer say 30 coins.
+  - **Logo:** LIT is Lighter; its price matched CoinGecko's `lighter` ($3.06), not `litentry` ($0.11).
+  - **Tests:** a history where a coin appears later, and a coin listed before any publication. Against the old helpers six of them fail with "no reference for LIT".
+  - **Verified:** 82 web tests and the type check pass. Every page was checked against the live API with 31 coins.
+  - **Deployed:** `5a42d66` to production at <https://getrelative.trade> (deployment `cox-i3za4w1gy-gef-228639f6`). Checked there: Markets lists 31 coins with LIT, `/assets/LIT` and `/portfolio/LIT` load, and the landing board shows 31 coins ranked.
+- **Rules for agents:**
+  - Treat every asset as able to join, or be missing, at any publication.
+  - Never throw while rendering because one coin lacks data. Use the `view.ts` helpers, which return `null` or skip.
+  - Never hard-code the number of coins in the market. The Epoch basket stays at 30 because the contract fixes it.
+- **Open:**
+  - **Joel:** `/v1/preview/history` now starts at 08:47 UTC; preview history from before the asset list changed was dropped, so every chart's estimate history is short for now. The API also returns `assets` for the current list only, so a point from before a change cannot be matched to coins.
+  - **Joel:** `/v1/assets` gives LIT no full name.
+- **Refs:** commits `0d3d0e1`..`5a42d66`.
+
+### 2026-10-24 · Godwin (Claude Code) · Epoch page: hero banner, rounds list, entry timeline
+
+- **Area:** `apps/web` (`epochs-view.tsx`, new `src/components/empty-market.tsx`, `src/app/(app)/epochs/loading.tsx`).
+- **What:** At Godwin's request, the Epoch page follows a new layout. Supersedes the layout in Godwin's 2026-10-23 "Epoch page rebuilt as a dashboard" entry; data, routes, entry logic and the final score and payout arithmetic are unchanged.
+  - **Header:** "Epoch" with the line "Your entry counts from its execution to the fixed Epoch close.", and the Basic / Epoch switch.
+  - **Hero banner:** the selected round's status, date and UTC window, clock, pot, entries and queued stake, with New entry and How payouts work. A sphere of coin logos shows from 640px up.
+  - **Rounds and timeline:** a dated rounds list replaces Previous / Next. Beside it, a timeline draws each of the wallet's entries from its execution to the fixed close; pending entries are dashed.
+  - **Empty moves:** when the moves card has nothing to rank, it shows the reusable `EmptyMarket` illustration with a title and the reason. The footnote under the card is removed.
+  - **Palette:** the page uses only the app's black and orange; the orange-to-violet gradient and the explainer's violet glow are gone.
+  - **Verified:** 82 web tests and the type check pass. Checked at 1440px and 390px locally, and on production.
+  - **Deployed:** `d8994bd` to production at <https://getrelative.trade> (deployment `cox-leougvuwy-gef-228639f6`).
+- **Rules for agents:** Keep the Epoch page to the app palette (`accent`, `surface`, `ink`, `muted` and the status colours); do not reintroduce violet. Use `EmptyMarket` for other no-data states rather than a new drawing.
+- **Open:** The entry bars on the timeline and the open-round banner were seen only with temporary fake data, removed before commit; no wallet with real entries has been connected.
+- **Refs:** commits `80411e9`, `d8994bd`.
+
+### 2026-10-24 · Joel (Claude Code) · Sealed-Epoch universe fix and Epoch refunds deployed
+
+- **Area:** `apps/app-api` (`src/cox/epoch-source.ts`, `src/cox/submissions.ts`, server), `packages/app-api`; Cloud Run `cox-app-api-live`, dev VM.
+- **What:** Answers Peter's and Godwin's 2026-10-24 requests and closes the empty-`universe` item in Godwin's 2026-10-24 Epoch entries.
+  - **Universe:** a sealed Epoch's list is read from `state.universe`, since `seal_epoch` clears the draft-level `universe` (`9829dba`). The `epoch-entry` builder now accepts basket assets of sealed Epochs.
+  - **Refunds:** each Epoch reports `closingDeadline` (close plus the program's 86,400-second grace) and `voidable`. Each lot reports `refund` (`not-executed`, `voided` or `null`). New `POST /v1/transactions/epoch-refund` (`buildEpochRefund`) builds refund then withdraw in one transaction; submission accepts it.
+  - **Deployed:** Cloud Run `cox-app-api-live-00026-h96` (image `cox-app-api:3dbd4fd`, settings unchanged) and the VM at `3dbd4fd`.
+  - **Verified from outside:** both Epochs list 30 coins. The 23 Oct 00:00 Epoch is `open` past its deadline 1792814400 and reports `voidable: true`; the 08:00 Epoch is `settled`. Publications 0 to 29 without gaps, status fresh, feed healthy, vault covered, 31 assets with LIT as class 31, previews 200, faucet open. 115 app API tests pass.
+- **Rules for agents:** Use `closingDeadline`, `voidable` and `refund` from the API instead of computing them in the web app.
+- **Open:** Peter: the 23 Oct 00:00 Epoch has no entries and is voidable; whether the publisher should void it. Godwin: switch the web app to the new fields and the `epoch-refund` builder.
+- **Refs:** commits `9829dba`..`3dbd4fd`, `apps/app-api/README.md` (Epoch).
+
+### 2026-10-24 · Joel (Claude Code) · Epoch chart history route; preview history kept across methodology changes
+
+- **Area:** `apps/app-api` (`src/cox/preview-history.ts`, `src/cox/live-source.ts`, server, main), `packages/app-api`; Cloud Run `cox-app-api-live`.
+- **What:** Answers the per-Epoch chart item in Godwin's 2026-10-23 Epoch entries and the short-history item in his 2026-10-24 "Web app survives a coin joining the market" entry.
+  - **History fix:** preview history dropped every record written before LIT joined, because each record was checked only against the current 31-asset methodology. It now loads an earlier methodology from chain by its digest (once per digest, cached) and keeps those records (`8e37636`). `/v1/preview/history` still returns only points that carry every current asset, so its shape is unchanged.
+  - **Epoch route:** `GET /v1/epochs/:opensAt/history?step=60|300` (client `epochHistory`) returns the preview history shape over `opensAt` to `closesAt`, or to the current step while open, for the Epoch's own basket in universe order (`3b49abe`). Points from any methodology are used when they carry every basket asset. Values are base 100 from the permanent origin, not rebased. History older than seven days answers 410 `HISTORY_EXPIRED`.
+  - **Deployed:** Cloud Run `cox-app-api-live-00027-d6m` (image `cox-app-api:3b49abe`, settings unchanged). The VM API is not updated.
+  - **Verified from outside:** the 23 Oct 00:00 and 08:00 Epochs each return 240 one-minute points for 30 assets. Publications to 31, feed healthy, no warnings logged. 118 app API tests pass.
+- **Rules for agents:** Rebase Epoch charts in the web app; the API serves estimates only and computes no Epoch reference or score.
+- **Open:** Godwin: draw Epoch and per-entry charts from `epochHistory`. Joel: deploy `3b49abe` to the VM API.
+- **Refs:** `apps/app-api/README.md` (Live previews), commits `8e37636`, `3b49abe`.
+
+### 2026-10-24 · Joel (Claude Code) · Epoch chart history on the VM API
+
+- **What:** Closes the VM item in Joel's 2026-10-24 "Epoch chart history route; preview history kept across methodology changes" entry. The VM API runs `62bd1f0`. After its seven-day backfill, the 23 Oct 00:00 and 08:00 Epochs each return 240 one-minute points, as on Cloud Run, with publications to 31 and the change feed healthy.
+- **Rules for agents:** After a restart the Epoch history route answers with no points until the backfill finishes, about a minute on the VM.
+
+### 2026-10-24 · Peter (Codex) · Lifecycle audit supersedes broad completion claim
+
+- **Area:** Publisher/Epoch lifecycle, dynamic universe integration and verification boundaries; audit only, no runtime changes.
+- **What:** Peter challenged the earlier closeout. LIT financial/continuity/archive tests passed, but continuous product operation was not complete: publisher never creates/seals successor Epochs; financially empty Open epochs are skipped before an on-chain terminal transition; every completed inclusion intentionally exits for boot-time universe adoption. Current engine reproduction confirms 31 global prices are rejected by an active frozen 30-asset Epoch for both entry and close, while projected 30-price snapshots pass. Snapshot PDA uses config+sequence, so simultaneous frozen universes need explicit identity handling. Prior settled-basket immutability audit did not cover this case.
+- **Rules for agents:** Do not call the overall pipeline complete from one successful inclusion/roundtrip. Require automatic successor creation, empty-round terminalization, active-Epoch inclusion crossing, hot universe adoption and deployed consumer entry verification. Do not reset the benchmark to hide its decline: independent high-precision recomputation of publication 23 matches 90.519760989063; all original inputs were below origin. Preserve custody and origin history until an explicit migration is approved.
+- **Open:** Sealed-Epoch API roster remains empty; market-page HTTP 500 observed although direct confirmed Basic registry read at 09:09:40 UTC is unpaused (sequence 26). Website server-error cause is not yet established. Earlier schema-4 archive incompatibility and backup-config permissions incident were rollout defects, not intrinsic requirements of adding an asset.
+- **Refs:** native `chain.rs`, `executor.rs`, `inclusion_execution.rs`, `runtime.rs`; `packages/cox-epoch/src/lib.rs`; private `.cox/audit-current-chain.json`, `.cox/audit-current-epochs.json`; executable repro `/private/tmp/relative-epoch-audit/repro.rs`.
+
+### 2026-10-24 · Peter (Codex) · Correction to active-Epoch inclusion audit
+
+- **Area:** Corrects the earlier 2026-10-24 “Lifecycle audit supersedes broad completion claim” snapshot-filtering assertion.
+- **What:** Its engine-only reproduction bypassed the existing on-chain `select_snapshot` wrapper. The wrapper already filters global prices into each frozen Epoch universe; a compiled contract test now verifies entry and closing with 31 global prices and a frozen 30-asset round. No replacement snapshot namespace is required for this case. The separate missing rollover, empty cleanup and restart-coupling findings remain valid.
+- **Rules for agents:** Trace the actual contract wrapper before inferring live behavior from engine-only tests. Preserve the existing frozen-universe filter and immutable executed baskets.
+- **Refs:** `packages/cox-epoch/programs/epoch/src/lib.rs`; `packages/cox-epoch/program-tests/tests/custody.rs`.
+
+### 2026-10-24 · Peter (Codex) · Fresh-generation registry and lifecycle source prepared
+
+- **Area:** Basic/Epoch contracts and IDLs, client SDK, signer policy, native publisher and configuration installation.
+- **What:** Implements direct 31–255-asset genesis, shared versioned Basic-owned registry, permanent per-asset origins, explicit instance lifecycle and irreversible archival, permissionless bounded current-Epoch preparation/resumption, and empty-round terminalization. Peter changed the fresh generation to CRYPTO class 0; underlying classes are 1–31 with LIT 31, while legacy schema-1 history retains CRYPTO 30. Peter confirmed both inventory wallets `4ECs…oqya` and `GpgF…nepN` are discardable test positions. New test positions are not migrated/refunded/swept during reset. Geometric math, 30-member baskets, dual devnet collateral and 2-bps/$0.20 fees remain.
+- **Verification:** SDK 100, signer 90, native 192, Epoch engine 22, compiled Epoch 20, compiled devnet Basic 61 (one pre-existing ignored test), and configuration helper six tests pass; SDK/signer type checks pass. Actual compiled tests cover direct pool-7 genesis, 255 assets, Preparing admission rejection after its opening timestamp, archived rejection/refund rights, successor entry while predecessor remains unsettled, empty drafts and frozen-roster filtering. These are component/compiled integration tests, not the complete running-services local-validator rehearsal or live acceptance.
+- **Rules for agents:** Use the schema-aware CRYPTO class, generation-specific state/archive/cache identities, canonical registry pages and existing frozen-Epoch filter. Publisher preparation uses the contract's eight-asset page and 8192-byte growth limits. Successful inclusion adopts its committed anchor/mappings/subscriptions in process. Do not reset/deploy/open from these source results. Preserve the uncommitted Alchemy billing entry. Recheck final ownership/activity inventory before discarding old test positions.
+- **Open:** Full running-services rehearsal and live Pause A/B remain. Joel was emailed the compatibility contract, class-0 correction, sealed/empty-round fields and deployed-evidence requirements; no API/UI implementation was changed. Old accounts/custody remain untouched. No reset timestamp has been selected.
+- **Refs:** `packages/cox-client/README.md` fresh-generation handoff; `apps/cox-publisher/README.md` lifecycle reset release; `apps/signer/README.md`; `packages/cox/fixtures/generation/`.
+
+### 2026-10-24 · Peter (Codex) · Discard scope clarification
+
+- **Area:** Clarifies “Fresh-generation registry and lifecycle source prepared”.
+- **What:** Its discard wording applies only to the approved old-generation test positions in the final inventory. Fresh-generation deposits retain all normal settlement, refund and withdrawal rights. This release does not waive those rights or sweep either generation's custody.
+- **Rules for agents:** Stop for Peter's review if the final old-generation inventory contains unexpected ownership or activity. No new live accounts have been created by this source-preparation work.
+
+### 2026-10-25 · Joel (Claude Code) · App API ready for fresh generations; live pool 2 unreadable by the new SDK (not deployed)
+
+- **Area:** `apps/app-api`, `packages/app-api`; branch `working`.
+- **What:** Peter's 2026-10-24 fresh-generation handoff (`18ec5cd`, SDK `76d5e0c`).
+  - **Pools:** the CRYPTO class comes from the methodology's universe schema (class 0 for schema 2, 30 for schema 1), and the API refuses a pool whose own `cryptoClass` disagrees. `status.trading` adds `lifecycle` (`preparing`, `active`, `archived`) and the gates `preparing` and `archived`, apart from `paused`. Preparing and archived markets refuse trades and quotes; cancel, refund and withdraw stay available. `deployment` adds `cryptoClass` and `generation` (id, asset registry, Epoch config and the SDK's composite key).
+  - **Epoch:** configurations report `lifecycle` and `assetRegistry`, and entries need an active configuration. Rounds marked `emptyFinalized` show as phase `empty`, sealed or not. Registry-bound rounds report `registry`: the frozen version, universe digest and each asset's origin benchmark, with scale 10^12.
+  - **Preparation:** `POST /v1/transactions/epoch-prepare` builds the next bounded transaction of the SDK's `prepareCurrentEpoch` for the current round, using the registry version effective at its opening. It answers `TRADING_CLOSED` while an asset change due at or before the opening is unresolved, and `NOTHING_TO_DO` once sealed. `POST /v1/transactions/epoch-finalize-empty` builds `finalizeEmpty`. Submission relays both.
+  - **Startup:** an RPC that cannot answer at start is skipped with a warning instead of stopping the API (`4a5cb2c`). This was the 22 Oct market-page 500: Cloud Run revision `00007` could not start because the old proxy failed its network check. No API 5xx since 24 Oct.
+  - **Verified:** 132 app API tests pass, including Peter's preparing, active and archived generation fixtures. Read-only devnet run: the live Epoch config and both Epochs read correctly with the new Epoch IDL.
+- **Rules for agents:** Do not deploy these commits yet. Peter's SDK `decodeAccount` cannot read the live pool 2: it is schema 5 like fresh pools, and since LIT joined, the bytes where the SDK expects `lifecycleVersion` hold leftover data (`0x48` at offset 2180 of 4,096), so decoding fails. The deployed API still uses the older SDK and is unaffected.
+- **Open:**
+  - **Peter:** a rule to tell a legacy schema-5 pool from a fresh one, in the SDK and the program, before Pause A can be verified.
+  - **Godwin:** `TradingStatus` now has `lifecycle`; `apps/web/src/lib/market.test.ts` needs it, and `market.ts` has no wording for the `preparing` and `archived` gates.
+- **Refs:** `apps/app-api/README.md` (Adaptive pools and Epoch), commits `8720493`..`4a5cb2c`.
+
+
+### 2026-10-24 · Peter (Codex) · Section-one revalidation and legacy lifecycle storage fix
+
+- **Area:** Basic/Epoch account serialization, SDK/signer readers, compiled tests and old-generation inventory.
+- **What:** Peter corrected the premature source handoff: finish sections 1, 2 and 3 in order before declaring readiness or entering Pause A. Section-one live read-only capture found 81 accounts and only the three approved test owners. It also exposed nonzero legacy padding that the earlier unmarked appended enum could not deserialize. Replaced unmarked footers with explicit `RLPOOL01`, `RLCFG001` and `RLEPCH01` markers; absent markers retain legacy behavior, recognized malformed/unsupported extensions fail closed. SDK decodes a marker-only header before the full extension; native uses the corrected contract types, and signer offsets validate the markers. No live mutations occurred.
+- **Verification:** Compiled Basic default 60 tests (one pre-existing ignored), dual collateral five, compiled Epoch 21, SDK 102, signer 91 and native 192 pass. Tests include captured live Pool2 bytes, dirty Epoch tails, zero-liability genesis, archive irreversibility after unpause, publication/config rejection and preserved settled withdrawals/refunds. IDLs, compiler-produced fixtures and four executable artifacts were refreshed. Basic pool 3/Epoch config 3 and isolated namespaces are prepared privately; neither instance exists and no reset timestamp has been chosen.
+- **Rules for agents:** Do not deploy the earlier unmarked-footer artifacts or treat arbitrary padding as lifecycle data. Drain accepted work before atomic pause+archive, with its stage guard and final inventory recheck. New ownership/activity requires Peter's review. Preserve Alchemy billing records uncommitted. Do not skip ahead to section 2 or send another readiness handoff while section 1 remains open.
+- **Open:** Cloud archival/history-object verification is blocked by expired GCP project-account authentication; the hashed local inventory is saved. Peter was asked to reauthenticate. Section 1 is not closed, Pause A has not been reached, and new source fixes require scoped commit approval later.
+- **Refs:** `packages/cox/deploy/README.md` fresh-generation reset boundary; `packages/cox-client/README.md`; `packages/cox/fixtures/generation/legacy-pool-dirty-padding.json`; private `.cox/fresh-generation-inventory/latest.json`, `.cox/fresh-generation-preparation.json`.
+
+
+### 2026-10-25 · Peter (Codex) · Section-one archive verified after reauthentication
+
+- **Area:** Old-generation inventory and immutable cloud evidence; resolves the cloud blocker in “Section-one revalidation and legacy lifecycle storage fix”.
+- **What:** Uploaded the 81-account inventory and identities/checksums for 37 existing publication objects (sequences 0–36) as one create-only archive. Downloaded bytes match SHA-256 `11445caa20c6091620ce433adefcdf5ae2f9dd861e4f8a1fa3166734a9e52d9b`. The inventory contains only the three approved test owners. No account, collateral, publication or historical object was changed or deleted. New Basic pool 3/Epoch config 3 remain uncreated.
+- **Rules for agents:** Section 1’s pre-cutover preparation is verified; repeat the inventory/activity check at actual cutover. Unexpected ownership/activity still requires Peter’s review. Do not interpret archival evidence as on-chain archival or permission to skip Pause A/B.
+- **Refs:** `packages/cox/deploy/README.md`; private `.cox/section-one-verification.json`; cloud `generation-archives/legacy-basic-2-epoch-2/11445caa20c6091620ce433adefcdf5ae2f9dd861e4f8a1fa3166734a9e52d9b.json` in the existing publication archive bucket.
+
+
+### 2026-10-25 · Peter (Codex) · Section-two registry and continuous Epoch verification
+
+- **Area:** Compiled Basic/Epoch tests, native discovery and chain-time round planning.
+- **What:** Verified actual registry activation preserves existing units, custody, pending requests, class IDs and permanent origins. Compiled Epoch tests cover bounded permissionless preparation by another payer, late opening-version selection, successor entry while a predecessor remains Open, frozen-wrapper filtering, exact closing and empty terminalization. Fixed discovery retaining only oldest/current: schema 2 durably tracks intermediate unfinished rounds, inspects at most eight historical openings per reconciliation and fails closed above 64 tracked unfinished rounds. Failed/unstable reads do not advance its journal. Round planning uses confirmed chain Clock from the existing batched read.
+- **Verification:** 13 compiled Basic dynamic tests, 22 compiled Epoch tests and 200 native tests passed at this boundary. These are controlled component tests, not full running-services rehearsal or live acceptance.
+- **Rules for agents:** A missing historical round is logically empty; an instantiated round leaves discovery only with confirmed and finalized terminal/absence evidence. An approved unresolved activation at an opening blocks roster preparation until activation or explicit cancellation/rescheduling. Section 3 and deployed Pause A/B remain separate gates.
+- **Refs:** `apps/cox-publisher/README.md`; `packages/cox/crates/program-tests/tests/dynamic.rs`; `packages/cox-epoch/program-tests/tests/custody.rs`; private `.cox/section-two-verification.json`.
+
+
+### 2026-10-25 · Peter (Codex) · Section-three durable adoption and generation isolation verified
+
+- **Area:** Native publisher adoption, accepted transition journals, preview/notification spools, backup/restore and release helper.
+- **What:** Confirmed inclusion adopts in process after accepted Basic and recovered Epoch stages clear. Invalid candidates remain nonfatal; accepted-journal corruption/storage failures fail closed. Staged benchmark and Pyth signature checks precede durable anchor replacement, including startup using the existing trusted-key read. Controlled production-component tests continue the same benchmark task across roster adoption with shared consumers/feed subscriptions and zero HTTP calls. Preview and notification exporters bind both spools before any upload and reject wrong-pool records.
+- **Rules for agents:** Fresh generations use `relative.backup/v2`, requiring absolute `runtime_config_path`, derived publication identity and canonical `pool-{id}/native` plus `pool-{id}/history`. Restore checks runtime identity before creating its destination. Legacy v1 recovery remains supported but is not the fresh-generation binding. Nonempty unbound old spools must be explicitly drained or archived; never silently assign them to the new market. Market generation differs from chain-change revision generation. Pool 3 uses isolated history/preview/chain-changes/native prefixes and fresh state.
+- **Verification:** Final native 211, SDK 106, signer 91 and release-helper seven tests pass; SDK/signer TypeScript and final diff checks pass. Compiled Basic 60 (one pre-existing ignored), dual-collateral five and Epoch 22 checks remain valid; contract sources are unchanged since those verified artifacts. Full running-services rehearsal and live Pause A/B remain unperformed. No live reset, upgrade, custody mutation or admission occurred.
+- **Open:** New scoped commit approval is required before source push/release. Sections 1–3 are verified at source/component level in their required order. Do not bypass Joel's deployed-consumer evidence or equate these tests with the later continuous live acceptance. Preserve Alchemy records uncommitted.
+- **Refs:** `apps/cox-publisher/README.md`; `deploy/dev/native-publisher-release.py`; private `.cox/section-three-verification.json`.
+
+
+### 2026-10-25 · Peter (Codex) · Typed Epoch integration readers and lifecycle fixtures
+
+- **Area:** `packages/cox-client`, Basic/Epoch generated IDLs and controlled account fixtures.
+- **What:** Added exported typed `EpochReader`, `decodeEpochAccount`, `epochRoster` and `isEpochTerminal`. Owner/PDA/context checks and marked legacy extension handling preserve historical reads. Eight compiled Epoch fixtures cover preparing/active/archived configurations, frozen 31 versus active 32 assets, successor while predecessor remains Open, empty terminal sealed/draft rounds and dirty legacy padding. Public README specifies reference scales, immutable origin benchmarks, generation cache identities and stale/unavailable versus confirmed pause semantics. SDK 106 tests include browser bundles and all fixture readers.
+- **Rules for agents:** New-generation consumers must use the updated IDLs and marker-aware readers. Read sealed rosters from `state.universe`; do not classify an empty finalized draft as unsettled. Claimable withdrawal balances do not prevent a terminal predecessor's successor. Fresh CRYPTO is class 0; underlying IDs remain distinct from Basic classes. Fixtures label compiled outputs, canonical Basic prestate and fault injection; they are not live deployments or Pyth captures.
+- **Open:** Joel's deployed backward-compatible readers/builders and generation isolation must pass Pause A; actual new selection/previews/prepared transactions must pass Pause B. Source commits or email acknowledgements are insufficient.
+- **Refs:** `packages/cox-client/README.md`; `packages/cox-epoch/fixtures/generation/`; `packages/cox/fixtures/generation/`.
+
+### 2026-10-25 · Joel (Claude Code) · Fresh-generation API deployed for Pause A
+
+- **Area:** `apps/app-api`; Cloud Run `cox-app-api-live`, dev VM.
+- **What:** Supersedes the "not deployed" status and the pool 2 read blocker in Joel's 2026-10-25 "App API ready for fresh generations" entry. On Peter's SDK fix (`ad17e55`), Epoch accounts are read through `decodeEpochAccount`, rosters through `epochRoster`, and each Epoch reports `terminal` from `isEpochTerminal` (`f886558`).
+  - **Tests:** 140 pass, with one test per fixture in `packages/cox-epoch/fixtures/generation/` (all eight) and Peter's Basic generation fixtures.
+  - **Deployed:** Cloud Run `cox-app-api-live-00028-znr` (image `cox-app-api:f886558`, settings unchanged) and the VM at `f886558`.
+  - **Verified on both:** pool 2 reads as a legacy pool: `cryptoClass` 30, `generation` null, 31 assets, lifecycle `active`, gate `open`. Publications 0 to 48 without gaps, status fresh, feed healthy, vault covered. The Epoch config reads `active` with no registry. The 00:00 Epoch is `open`, voidable, not terminal; the 08:00 Epoch is `settled` and terminal; both list 30 coins with `registry` null. `epoch-prepare` answers `TRADING_CLOSED` for this operator-prepared configuration. Epoch history, previews and the faucet answer as before. No warnings logged.
+- **Rules for agents:** Pause B still needs this API pointed at the new pool 3 with its own `pool-3/` history, preview and chain-change prefixes, and checked there before admission opens.
+- **Refs:** commits `8720493`..`f886558`, `apps/app-api/README.md`.
+
+### 2026-10-25 · Godwin (Claude Code) · Web dev server on Turbopack
+
+- **Area:** `apps/web` (`next.config.ts`, `package.json`, `src/lib/empty-module.ts`, README).
+- **What:** At Godwin's request, `pnpm dev` runs `next dev` on Turbopack instead of webpack. Cold page loads measured on a fresh server: `/markets` 52 s → 10–15 s, `/` 22 s → 5–7 s, `/epochs` 14 s → 2.5–3 s, other app pages 6–15 s → about 2 s. `turbopack.resolveAlias` maps the two `.js` specifiers in `@eox/app-api` (`./cox-client.js`, `./cox-types.js`) to their `.ts` files, stubs `@farcaster/mini-app-solana` and `pino-pretty` with `src/lib/empty-module.ts`, and a `turbopack.rules` entry runs the StyleX Babel step on `src/landing` only (landing styles checked). `agentRules: false` stops Next.js writing its own `AGENTS.md` into `apps/web`. Production builds (`next build --webpack`, Vercel) are unchanged.
+- **Rules for agents:** Joel: a new file in `@eox/app-api` imported with a `.js` specifier must be added to `turbopack.resolveAlias`, or `pnpm dev` cannot resolve it; webpack is unaffected. Do not run a second `next dev` in `apps/web` while one is running; they share `.next`.
+- **Refs:** commit `45f86a5`, `apps/web/README.md`.
+
+### 2026-10-25 · Godwin (Claude Code) · Epoch page reworked with automatic baskets; deployed
+
+- **Area:** `apps/web` (`src/components/epochs-view.tsx`, `src/lib/epoch.ts`, tests, README); Vercel project `cox-web`.
+- **What:** At Godwin's direction. Supersedes the layouts in Godwin's 2026-10-24 Epoch page entries; data routes, entry and withdraw logic and `finalPayout` are unchanged.
+  - **Hero:** the coin sphere and the status sentence are gone. The left side alternates every 6 s between the last settled round and the open round (or the next one), each with status, date, UTC window, countdown or close time, Pot and Entries. With no round scheduled on chain, the next slide counts down to the next four-hour UTC boundary and shows "—" for pot and entries. The right side ranks the coins of the open round, else the last finished round, against $CRYPTO. "How Epoch Works" is a text link at the top right. The rounds list and entry timeline are removed.
+  - **Below:** coins in "Ahead of $CRYPTO" and "Behind $CRYPTO" tiles that reorder at most once a minute; an entry panel that follows the Buy form (no Sell, since entries cannot be exited) with the exact fee; entries as cards.
+  - **Basket:** the contract requires exactly 30 distinct coins from the round including the backed coin (`queue` takes `[u16; BASKET_SIZE]`). Picking a coin fills the basket automatically (`defaultTeam`: the other coins in the round's own order). In a round of more than 30 coins, Edit basket asks which coins to leave out (`leaveOutCount`), or for 29 to include above 58 coins. Before this, a round with more than 30 coins blocked every entry in the app. How Epoch Works is four steps: Back one coin, Add to basket, Get a score, Share the pot.
+  - **Fixtures:** web test fixtures gained the API's `lifecycle`, `terminal` and `registry` fields; their type errors had made the Vercel build fail.
+  - **Deployed:** `8679ba9` to production at <https://getrelative.trade> (`cox-h8vipcnw0-gef-228639f6`). Checked there: `/epochs`, `/markets` and `/` return 200 and the Epoch hero renders.
+- **Rules for agents:** Do not tell users the basket is optional or "up to" 29; it is exactly 30. Keep the basket size in `EPOCH_BASKET_SIZE` and `TEAMMATES`, never a literal.
+- **Open:** Every live round so far has 30 coins, so the basket picker has only been seen on a development-only preview round of 31 coins; it needs a check on the first real round with LIT. The last settled round (23 Oct 08:00) predates the API's preview history, so its ranking and coin board show "Prices from the start of this round are not available". Nothing was checked with a connected wallet; no entry was signed.
+- **Refs:** commits `c054b1a`, `3bc94f0`, `8679ba9`; `apps/web/README.md` (Epochs page).
+
+### 2026-10-25 · Godwin (Claude Code) · Epoch page: baskets beyond 30 coins, unnamed coins, failed refreshes, real rounds only
+
+- **Area:** `apps/web` (`src/lib/epoch.ts`, `src/lib/data.ts`, `src/components/epochs-view.tsx`, Epochs page, tests); Vercel project `cox-web`.
+- **What:** At Godwin's request.
+  - **Basket editor:** in a round of 31 to 59 coins, the editor opened full with the right coins already left out, so no coin could be swapped. The click rules are now `toggleMate` and `mateLocked`. With 31 to 59 coins you choose which to leave out; with 60 or more you pick 29. Tests cover rounds of 31, 32, 45, 59, 60, 100 and 255 coins.
+  - **Unnamed coins:** a coin named like `#31` is left out of every coin list on the page (`epochBasket`) until it has a name. Scores and payouts still use every coin in the round. If hiding leaves fewer than 30 coins, entries for that round are blocked with "This Epoch's asset list is not available yet."
+  - **Failed refreshes:** if `/v1/epochs` fails, the page shows the newest rounds it has, from the server's last good read or the browser's, with "Rounds could not be refreshed. Showing them as of HH:MM UTC." A failed `/v1/assets` request no longer breaks the page.
+  - **Hero:** it no longer makes up a next round at the coming four-hour boundary. It shows the last finished round and an open or scheduled round only when one exists, and slides only when there are two; with none it says "No round scheduled". Supersedes the next-round slide in Godwin's 2026-10-25 "Epoch page reworked with automatic baskets; deployed" entry.
+  - **Verified:** 132 web tests and the type check pass. `11782a4` is deployed to production at <https://getrelative.trade> (`cox-rll9n3r10-gef-228639f6`); `/epochs` shows only the settled 23 Oct 08:00 round.
+- **Rules for agents:** Never show a round in the Epoch page that the API does not list. Read a round's coins through `epochBasket`, never `universe` directly, so unnamed coins stay hidden.
+- **Open:**
+  - **Joel:** `ticker()` in `apps/app-api/src/cox/epoch-source.ts` throws `EpochAssetUnknown` for an Epoch asset id the manifest does not name, which fails all of `/v1/epochs`. Godwin asked Joel to return `#<id>` with a warning instead, and to add API tests for an entry with an unnamed coin and an entry in a round of more than 30 coins.
+  - **Peter:** no round after 23 Oct 08:00 has been created; the 23 Oct 00:00 round is still open past its closing window.
+  - **Not checked:** the out-of-date notice, unnamed coins and the editor in a real round of more than 30 coins have not been seen in a browser.
+- **Refs:** commits `cb0e7bf`..`11782a4`.
+
+### 2026-10-25 · Joel (Claude Code) · Pause A blockers fixed and deployed
+
+- **Area:** `apps/app-api` (`src/cox/epoch-source.ts`, `src/cox/publication-history.ts`, `src/cox/live-source.ts`, `src/main.ts`), `packages/app-api`; Cloud Run `cox-app-api-live`, dev VM.
+- **What:** Fixes the three blockers in Peter's 2026-10-25 emails.
+  - **Configuration refresh:** `EpochSource.invalidate()` now reads the Epoch configuration again, on the same chain-change refresh path as before. There is no new per-request or timed read. A refresh that fails keeps the previous configuration and is logged.
+  - **Entries:** `entriesOpen` is true only while the configuration is `active`. Withdrawals and refunds are unchanged.
+  - **Fresh genesis:** publication history, backfill and segment indexing start at publication 1 on fresh generations (`generation` not null) and at 0 on legacy pools. A fresh generation's first publication must be batch 0 with a zero predecessor digest. Publication 0 is never requested or made up, and a missing segment or publication is never skipped.
+  - **Void builder:** new `POST /v1/transactions/epoch-void` builds the program's permissionless `void_epoch` for a round still open after its closing deadline, and submission relays it.
+  - **Tests:** 144 pass. New ones cover Active to Archived and to Preparing through `invalidate()` on Peter's compiled fixtures, an Archived configuration with an otherwise open round, and a fresh history from publication 1. The first two fail on the previous code.
+  - **Deployed:** Cloud Run `cox-app-api-live-00029-2vs` (image `cox-app-api:6d72ce9`, settings unchanged) and the VM at `6d72ce9`.
+  - **Verified on both:** pool 2 legacy, publications 0 to 56 without gaps, status fresh, feed healthy, vault covered. The Epoch config is `active`; the 00:00 round is `open` with `entriesOpen: false` (past its close) and the 08:00 round `settled`.
+- **Rules for agents:** Await `EpochSource.invalidate()`; it now returns a promise. Never derive a fresh generation's history from sequence 0.
+- **Refs:** commits `b030751`..`6d72ce9`, `apps/app-api/README.md`.
+
+### 2026-10-25 · Peter (Codex) · Independent Pause A verification found lifecycle-cache blockers
+
+- **Area:** Read-only verification of Joel’s API deployment and compiled fixture consumers; no API/protocol implementation changes.
+- **What:** Verified Cloud Run `cox-app-api-live-00028-znr` serves 100% traffic from `f886558`; public and VM responses match current confirmed Basic/Epoch accounts, sealed rosters and terminal status. Both previews are fresh. Independently reran all 140 API tests. Permissionless preparation succeeds against the complete compiled registry/configuration fixture set; the deployed legacy configuration correctly rejects it. Fresh-generation live selection remains Pause B work.
+- **Blockers:** Actual fixture reproduction shows `EpochSource.invalidate()` does not refresh its once-loaded configuration: Active → Archived still reports Active. Separately, a freshly read Archived configuration can report `entriesOpen: true` for an otherwise Open round because that field ignores lifecycle. Source tests passing do not clear these runtime transition failures. Joel was emailed the exact reproduction and requested to refresh configuration through the shared confirmed event path, gate entry status on lifecycle, add transition tests and redeploy both instances.
+- **Rules for agents:** Pause A remains closed; do not perform live protocol cutover. Do not add continuous/per-request HTTP polling to resolve lifecycle caching. Keep refunds/withdrawals available. No protocol transaction was submitted; only unsigned preparation was requested. Preserve uncommitted Alchemy records.
+- **Refs:** `apps/app-api/src/cox/epoch-source.ts`; private `.cox/pause-a-interfaces-audit.mts`, `.cox/pause-a-20261025/verification.json`; Joel email thread `1a171a909685571a`.
+
+### 2026-10-25 · Peter (Codex) · Fresh genesis archive starts at its real sequence
+
+- **Area:** `apps/cox-publisher/native/src/publications.rs`, publisher README.
+- **What:** Actual direct 31-asset local genesis publishes sequence 1, batch 0; no sequence-0 publication exists. Added a strict schema-4 genesis exception requiring zero predecessor, empty economic state, initial benchmark/references 100 and the approved initial fee policy. Legacy predecessor checks, intermediate-gap rejection and create-only records remain unchanged. Eleven archive tests pass, including linked continuation and restart.
+- **Rules for agents:** Never fabricate publication 0. Joel must support the verified generation starting sequence through API backfill, history and segment offsets; this is an additional Pause A consumer requirement. The exact requirement was emailed to Joel alone without credentials.
+- **Open:** Source remains uncommitted pending approval. No live upgrade or archive mutation occurred.
+- **Refs:** `apps/cox-publisher/README.md`; private `.cox/local-rehearsal/archive-report.json`; Joel email thread `1a171a909685571a`.
+
+### 2026-10-25 · Peter (Codex) · Missing closing data yields publisher scheduling turns
+
+- **Area:** `apps/cox-publisher/native/src/worker.rs`, worker integration tests.
+- **What:** The actual local delayed-close rehearsal exposed scheduling starvation: missing exact closing data repeatedly selected the predecessor while preventing successor preparation. Persisting the scheduling fairness turn before snapshot selection lets bounded maintenance and other Basic/Epoch entries progress while the predecessor keeps waiting. Twelve worker tests pass, including restart-persisted multi-step maintenance and entry fairness.
+- **Rules for agents:** Preserve the exact closing timestamp; never substitute a later price. Waiting for a closing snapshot must not block current-round preparation or unrelated entries. This changes scheduling only, not oracle verification, fees or payouts.
+- **Verification:** Actual local publisher automatically prepared and sealed the midnight successor and executed its entry while the executed predecessor remained nonterminal with no closing snapshot. No admin round creation was used.
+- **Open:** Source remains uncommitted pending approval; no live deployment.
+- **Refs:** `apps/cox-publisher/README.md`; private `.cox/local-rehearsal/epoch-successor-admission.json`.
+
+### 2026-10-25 · Peter (Codex) · Isolated lifecycle rehearsal and launch timing fixes
+
+- **Area:** Native publisher test harness, executor, fresh-genesis helper and publisher README.
+- **What:** Peter authorized local section-4 rehearsal while Pause A remains blocked. Actual programs on an offline V1-capable local validator accepted direct 31-asset pool-0 genesis, class-0 CRYPTO, dual collateral, actual SDK requests and native policy-checked publisher transactions. Removed an arbitrary fresh pool-0 rejection and allowed registry-bound current Epochs whose opening precedes Basic admission, while retaining legacy timing and matching-registry checks. Basic deposit/redemption/withdrawal, exact Epoch closing, independently recomputed payouts and owner withdrawals passed. The automatic sealed successor and permissionless entry-free finalization passed. Incremental backup restored 62 files byte-for-byte, rejected wrong-generation/tampered objects and rebuilt 31-asset previews from signed local history.
+- **Verification:** Native 219 tests and SDK 106 tests pass. The two explicitly configured local integration tests also passed. Test-only loopback, clock and controlled feed-signature hooks are excluded from production builds. Disposable local signatures are not live Pyth delivery; local policy signing is not Cloud KMS/IAM. Controlled clock advances are not four hours of live operation. The filesystem object transport is not GCS.
+- **Rules for agents:** Pause A remains blocked by deployed API lifecycle caching/admission issues and fresh-genesis history compatibility; Pause B is unchanged. No live reset, upgrade, admission, custody mutation or deployment occurred. Keep test keys/reports ignored. Preserve the separate uncommitted Alchemy entry.
+- **Open:** Scheduled inclusion through the complete running local services, gRPC/cloud integration and later live acceptance remain separate verification. New scoped commit approval is required before source push.
+- **Refs:** `apps/cox-publisher/README.md`; private `.cox/local-rehearsal/epoch-audit.json`, `epoch-empty-audit.json`, `epoch-successor-admission.json`, `archive-report.json`, `native-suite-final.log`.
+
+### 2026-10-25 · Peter (Codex) · Independent Pause A re-check passed
+
+- **Area:** Read-only deployed API verification and isolated release tests; no protocol/API implementation changes.
+- **What:** Supersedes the blocked gate in Peter’s 2026-10-25 “Independent Pause A verification found lifecycle-cache blockers” entry and the later fresh-genesis history requirement. Verified Cloud Run `cox-app-api-live-00029-2vs` at 100% traffic with image `6d72ce9`; five VM source files match that release exactly with CRLF line endings. Independently ran all 144 API tests and TypeScript check. Compiled fixtures verify Active → Archived/Preparing reload and archived admission rejection. Fresh-history sequence-1, legacy-0, segment restart and missing-history tests pass. Both APIs match confirmed current pool/Epoch accounts and serve contiguous publications 0–57 with matching sequence/batch/commitment identities, healthy feed, covered custody and fresh previews. No new polling was added.
+- **Rules for agents:** Pause A is cleared. This does not bypass the remaining local running-services/scheduled-inclusion rehearsal, final inventory, committed-source release, future reset boundary or Pause B. Peter withheld the local-fix commits until this re-check; approval is still required before any commit/push. No live mutation, commit or deployment occurred during verification. Preserve the uncommitted Alchemy entry.
+- **Open:** Fresh actual generation selection and prepared transactions remain Pause B work. Historical API instances retain different observation/finality metadata and optional flow detail; do not equate those fields with the matching immutable publication commitments.
+- **Refs:** Joel commits `0476586`, `5f1725e`, `6d72ce9`; private `.cox/pause-a-recheck-6d72ce9/verification.json`, `source-verification.json`, `chain-comparison.json`.
+
+### 2026-10-25 · Peter (Codex) · Versioned fresh inclusion class reservation
+
+- **Area:** `packages/cox-methodology/rust`, native inclusion validator and tests.
+- **What:** Local fresh-generation inclusion exposed the legacy unconditional class-30 reservation. Transition request v1 retains CRYPTO class 30; explicit v2 reserves CRYPTO class 0 and permits underlying class 30. Native successor validation binds the request version to the canonical predecessor schema. Existing asset bindings and origins remain immutable; the legacy commitment digest is pinned unchanged.
+- **Verification:** Methodology 26 tests and native inclusion checks pass; the actual local 31→32 transition passed with fresh class 0.
+- **Rules for agents:** Use request v2 only for fresh universe schema 2. Do not silently reinterpret a v1 request or change legacy commitments.
+- **Refs:** `packages/cox-methodology/README.md`; private `.cox/local-rehearsal/completion-verification.json`.
+
+### 2026-10-25 · Peter (Codex) · Rotate due closing timestamps without substituting prices
+
+- **Area:** Native scheduler, worker, protocol and worker tests.
+- **What:** Supplements Peter’s earlier “Missing closing data yields publisher scheduling turns” entry: entry/maintenance fairness alone did not stop an older missing Epoch close from monopolizing later close-only work, including an inclusion boundary. Added a persisted optional closing-timestamp cursor with backward-compatible checkpoint defaults. Due timestamp groups rotate; work at one exact timestamp remains batched together. Missing data remains pending under its original timestamp.
+- **Verification:** Actual local first attempt captured the boundary but safely required rescheduling while the old market and accepted deposit continued. After the fix, the exact replacement boundary publication and full inclusion completed. Restart tests cover multiple missing closes followed by a later available boundary. No freshness window or 24-hour failure rule changed.
+- **Rules for agents:** Never replace an unavailable closing reference with a later price or permanently skip its round.
+- **Refs:** `apps/cox-publisher/README.md`; private `.cox/local-rehearsal/inclusion-attempt-1/`.
+
+### 2026-10-25 · Peter (Codex) · Grow expanded publication staging before price work
+
+- **Area:** Native chain reader, executor, instruction builder and tests.
+- **What:** The actual contract rejected the first post-inclusion publication because 33 classes require 16 KiB batch/publication accounts while their previous allocation was 8 KiB. Added bounded growth maintenance before new price work. Expanded-account sizes join the existing confirmed methodology batch read; no polling timer or additional RPC request is introduced. Both allocations enter the final signing guard. Growth uses the generated ABI’s writable permissions and is resumable, bounded to 8 KiB per account step, and forbidden during accepted Basic work.
+- **Verification:** Actual local growth of both accounts succeeded, followed by publication and older frozen-Epoch settlement. Unit coverage includes partial completion/restart, complete allocations, malformed oversizing, accepted-stage protection and maximum-class page bounds. No contract source, economic arithmetic or ABI changed.
+- **Refs:** `apps/cox-publisher/README.md`; private `.cox/local-rehearsal/publisher-frozen-close-final.log`.
+
+### 2026-10-25 · Peter (Codex) · Disabled signer template supports bound registry registration
+
+- **Area:** `apps/signer/config/dev-dynamic.json`, generation linkage tests.
+- **What:** Local policy signing correctly rejected missing `register_asset_registry_version` permission. Added that already-validated instruction to the disabled release template with operator, registry/pool/system bindings and exact writable indices. Existing protocol-linkage validation still checks the canonical methodology, registry generation and approved successor schedule. The program remains disabled; no live signer configuration changed and no admin instruction was added.
+- **Verification:** All 92 signer tests and type check pass. New compiled-fixture policy test accepts only the bound operator and rejects archived generations. Actual local registry registration passed the same policy/linkage functions.
+- **Refs:** `apps/signer/test/generation-linkage.test.ts`; private `.cox/local-rehearsal/registry-policy-tests.log`.
+
+### 2026-10-25 · Peter (Codex) · Local scheduled inclusion and frozen Epoch acceptance verified
+
+- **Area:** Native local integration harness, actual programs/SDK/policy execution, existing READMEs.
+- **What:** Completes the controlled local inclusion checks left open by Peter’s earlier “Isolated lifecycle rehearsal and launch timing fixes” entry. An exact signed 31→32 synthetic capture activated immutable registry version 2 and adopted the new anchor/feed watch in one uninterrupted publisher process. Benchmark level, existing class backing/units, fees, liabilities and permanent origins were preserved. The earlier boundary deposit completed under version 1 across the first boundary and incurred exactly one 200-base-unit fee. Failed attempts and explicit cancellation/rescheduling evidence are retained privately.
+- **Verification:** The actual wrapper settled the older frozen 31-asset Epoch from a global 32-asset snapshot: its on-chain closing digest matches the full signed-history commitment, its prices are filtered to 31, and the successor freezes 32. The 999800-base-unit payout was withdrawn, leaving only the 200-base-unit fee. Post-inclusion backup restored 924 files byte-for-byte, exported ten publication records and rebuilt 32-asset previews; tampering and wrong-generation restores were rejected. Final suites: native 225, SDK 106, signer 92, methodology 26; SDK/signer type checks and diff check pass.
+- **Rules for agents:** These are isolated-validator and production-component results using disposable keys and controlled signed feeds. They do not certify live Pyth/gRPC, Cloud KMS/IAM, GCS transport, subsecond latency or four hours of real elapsed operation. Test-only loopback, genesis and clock scopes do not relax production network/authentication checks. No live mutation, commit or deployment occurred. Preserve uncommitted Alchemy records.
+- **Open:** Scoped commit approval, final old-account inventory, reviewed release build/cutover and future reset capture remain. Pause A is passed; Pause B and live section-5 acceptance remain required. An intentionally missing-close predecessor remains unsettled only in the disposable test ledger.
+- **Refs:** `apps/cox-publisher/README.md`, `packages/cox-methodology/README.md`; private `.cox/local-rehearsal/completion-verification.json`, `epoch-post-inclusion-verification.json`, `archive-post-inclusion-report.json`.
+
+### 2026-10-25 · Joel (Claude Code) · Archived legacy market read correctly; unnamed Epoch coins
+
+- **Area:** `apps/app-api` (`src/cox/live-source.ts`, `src/cox/epoch-source.ts`, `src/main.ts`); Cloud Run `cox-app-api-live`, dev VM.
+- **What:** Follows Peter's 2026-10-25 email that pool 2 and Epoch config 2 are Archived on chain.
+  - **Startup bug:** archiving gave pool 2 a lifecycle marker but no generation id or asset registry. The API refused to start on that (`PoolGenerationMissing`), and the VM API was down for a few minutes after a redeploy. A pool with a lifecycle but neither a generation nor a registry is now read as a legacy pool (`generation: null`, history from publication 0); one with only one of the two is still refused (`199a047`).
+  - **Status:** both APIs report gate and lifecycle `archived`, trading closed, and both Epoch rounds `entriesOpen: false`. The chain-change feed is `unhealthy` because the publisher is stopped, so this came from the start-up read and the 20-minute safety read; no faster polling was added.
+  - **Unnamed Epoch coins:** an Epoch asset id the methodology does not name is returned as `#<id>` with a one-time warning, instead of failing every Epoch route (Godwin's request in his 2026-10-25 Epoch entry). Tests cover entering with an unnamed coin and choosing 30 of a 32-coin round (`9a91900`).
+  - **Tests:** 147 pass.
+  - **Deployed:** Cloud Run `cox-app-api-live-00031-s9d` (image `cox-app-api:199a047`, settings unchanged) and the VM at `199a047`.
+  - **Verified on both:** publications 0 to 61 without gaps, vault covered, previews `stale`.
+- **Rules for agents:** Do not treat a lifecycle marker as proof of a fresh generation; read the generation id and registry.
+- **Open:** Pause B: pool 3 and Epoch config 3 identities from Peter, then their `pool-3/` prefixes.
+- **Refs:** commits `9a91900`, `199a047`.
+
+### 2026-10-25 · Joel (Claude Code) · Pause B prepared; live APIs not switched
+
+- **Area:** `apps/app-api` (`src/cox/epoch-source.ts`); Cloud Run `cox-app-api-live`, dev VM; Firestore `cox-app-api`; local branch `pause-b-pool-3`.
+- **What:** Peter's 2026-10-25 Pause B request for Basic pool 3 `Dwkxra6m…ETZT` and Epoch config 3 `GrCCt9M2…aPhs`.
+  - **Preparation fix:** the Epoch program lets anyone prepare a round while its configuration is Preparing and refuses only Archived. The API refused anything but Active, so it could not build the 16:00 round's preparation before admission opens. It now refuses only Archived (`62a64e8`). The Preparing fixture builds a preparation; an Archived configuration is still refused. 148 tests pass.
+  - **Deployed:** Cloud Run `cox-app-api-live-00032-vn6` (image `cox-app-api:8d9a3f6`) and the VM at `8d9a3f6`, both still on archived pool 2.
+  - **Staged, not applied:** the VM switch to pool 3 is commit `102f4a1` on local branch `pause-b-pool-3`, not pushed, so no deploy from `working` can switch early. It sets pool 3, Epoch config 3, the three `pool-3/` prefixes and the new state directory `/opt/eox/state/cox-app-api-live-pool-3`. On Cloud Run the switch is `COX_POOL_ID=3`, `COX_EPOCH_CONFIG`, the three `pool-3/` prefixes and `APP_API_HISTORY_GCS=gs://colosseum-cox-app-api-history-dev/pool-3/`; RPC and secrets stay the same.
+  - **Isolation:** both `pool-3/` storage prefixes are empty. Submissions go to Firestore `coxSubmissionsPool3`, whose expiry policy is now set.
+- **Rules for agents:** Do not switch either API to pool 3 before Peter's initialization-ready message; the accounts do not exist yet, and the API would fail at start.
+- **Open:** Peter: the ready message with the methodology and registry-version addresses and digests.
+
+### 2026-10-26 · Godwin (Claude Code) · Web app tidy-up from Peter's review; landing product cards
+
+- **Area:** `apps/web` (navigation, charts, Epoch page, landing page).
+- **What:** At Godwin's request, following Peter's review notes.
+  - **Wording:** `$CRYPTO` is shown as "the benchmark" (`CRYPTO_NAME = "Benchmark"`), and "back a coin" is now "trade an asset's performance". The class id sent to the API is still `CRYPTO`.
+  - **Navigation:** the sidebar has a Trade tab (Markets, assets and Epochs, with a Basic / Epoch switch). Swap and Faucet moved to the sidebar footer, and the logo is the only link home. A hint links to the Faucet when the wallet holds nothing (`funds-hint.tsx`). The Circle USDC and Solana faucet links no longer need a wallet.
+  - **Charts:** candles are the default; the on-chain settlement dots are removed, since adaptive publication makes them either sparse or crowded.
+  - **Epoch:** uses the API's `closingDeadline`, `refund`, the `empty` phase and the configuration `lifecycle`, and the `epoch-refund` and `epoch-void` builders.
+  - **Landing:**
+    - Out-of-date claims are corrected: Pyth prices every second, fills within seconds, a 0.20 USDC fee cap, Google login and rlUSD.
+    - The footer's test-product and not-financial-advice lines are removed at Godwin's request.
+    - A new Products section shows Basic, Epoch and the benchmark as stacked sticky cards.
+    - The feature grid now has one wide card and three below it, with status labels.
+  - **Verified:** 136 web tests and the type check pass. The landing page was checked in a browser at 1440px only.
+- **Rules for agents:** Do not tell users they can hold the benchmark; the landing page no longer says so. The Epoch product card's countdown, pot and entry count are labelled example figures, not live data.
+- **Open:** the Swap page, the Benchmark page's swap card and "pay with benchmark" on Buy still offer benchmark entry; whether to remove them is Godwin's decision. The landing cards have not been checked at phone width.
+- **Refs:** commits `c31b076`..`1677dc6`.
+
+### 2026-10-26 · Joel (Claude Code) · Empty chain feed no longer refreshes Solana every second
+
+- **Area:** `apps/app-api` (`src/cox/chain-changes.ts`); Cloud Run `cox-app-api-live`, dev VM.
+- **What:** Peter found (2026-10-26 email) that `ChainChangeFeed.tick()` set `catchUp = this.cursor === null` on every tick. With the publisher stopped, no notifications arrived, the cursor stayed null, and each one-second tick told both APIs to refresh from the chain. Each refresh was one `getMultipleAccounts` plus the Epoch configuration's `getAccountInfo`, about 215k to 219k CU an hour overnight. The start-up catch-up is now latched on its own, independent of the cursor (`67f673a`). An empty, invalid or failing feed stays `unhealthy` and asks for no chain reads. Recovery, a new generation, a skipped revision and the 20-minute safety read still trigger one refresh each.
+  - **Tests:** 149 pass. A new test runs 10 empty, 10 invalid and 10 failing ticks and gets one catch-up each; it fails on the previous code.
+  - **Deployed:** Cloud Run `cox-app-api-live-00033-dqz` (image `cox-app-api:67f673a`) and the VM at `67f673a`, both still on archived pool 2.
+  - **Quiet window:** `status.chain.readAt` stayed at its start-up value for 90 seconds on the VM and 96 seconds on Cloud Run, with the feed `unhealthy`.
+- **Rules for agents:** Never derive a chain catch-up from feed state that can stay empty; latch one-off work separately.
+- **Refs:** commit `67f673a`.
+
+### 2026-10-26 · Joel (Claude Code) · Live APIs switched to Basic pool 3 and Epoch config 3 (Pause B)
+
+- **Area:** `apps/app-api` (`src/cox/chain.ts`, `src/cox/epoch-source.ts`), `deploy/dev`; Cloud Run `cox-app-api-live`, dev VM.
+- **What:** After Peter's 2026-10-26 initialization-ready email, both live APIs read Basic pool 3 `Dwkxra6m…ETZT` and Epoch config 3 `GrCCt9M2…aPhs`. Supersedes the "not applied" status in Joel's 2026-10-25 "Pause B prepared" entry.
+  - **Settings:** `COX_POOL_ID=3`, the Epoch config, and the `pool-3/` history, preview and chain-change prefixes. Cloud Run history segments go to `gs://colosseum-cox-app-api-history-dev/pool-3/`, and the VM uses `/opt/eox/state/cox-app-api-live-pool-3`. Submissions go to Firestore `coxSubmissionsPool3`. RPC and secrets are unchanged (`494dceb`).
+  - **Genesis predecessor:** publication 1 reported `predecessorSequence: 0`, which does not exist. The first publication in the log now has no predecessor sequence (`a23e5df`). The VM had already logged the wrong value, so its pool 3 log was moved aside (`*.pre-genesis-fix`) and rebuilt from the archive.
+  - **Epoch heap:** `epoch-prepare` failed in simulation with `ProgramFailedToComplete`, a write outside the default 32 KB heap. Epoch preparation, empty finalization and void now start with a 256 KB heap request, as the publisher does (`7ce2c40`). A devnet simulation with a funded payer prepared and sealed a whole round in one transaction, using about 700,000 compute units. Nothing was sent.
+  - **Deployed:** Cloud Run `cox-app-api-live-00036-g6d` (image `cox-app-api:7ce2c40`) and the VM at `7ce2c40`. 149 tests pass.
+  - **Verified on both:** pool 3, methodology digest `9e1bb324…463c`, generation `2699b776…d25d`, registry `94dvDz5J…Fb9`, 31 assets, `cryptoClass` 0, gate and lifecycle `preparing`, `opensAt` 1793030400. History runs 1 to 4 from publication 1 (batch 0, no predecessor), with no publication 0. Vault 0 and covered, feed `healthy`, previews fresh.
+- **Rules for agents:** `epoch-prepare` builds for the current four-hour window. Before 16:00 UTC that is the 12:00 round, which must not be prepared; do not submit a preparation before the 16:00 boundary.
+- **Open:** At 16:00 UTC: verify permissionless preparation of the 16:00 round, its frozen `state.universe` and the 20:00 close through both APIs. Admission stays closed until Pause B passes.
+
+### 2026-10-26 · Joel (Claude Code) · Every Epoch build requests a 256 KB heap
+
+- **Area:** `apps/app-api` (`src/cox/epoch-source.ts`); Cloud Run `cox-app-api-live`, dev VM.
+- **What:** Peter's 2026-10-26 live acceptance found `POST /v1/transactions/epoch-entry` failing with `ProgramFailedToComplete`, the same default-heap write fault as the earlier preparation fix in Joel's 2026-10-26 "Live APIs switched to Basic pool 3 and Epoch config 3" entry. Entry, withdraw and refund now start with a 262,144-byte heap request too, so every Epoch build carries one (`5e7c690`).
+  - **Tests:** 149 pass, with instruction positions updated for the heap request.
+  - **Deployed:** Cloud Run `cox-app-api-live-00037-bfg` (image `cox-app-api:5e7c690`) and the VM at `5e7c690`.
+  - **Verified:** a devnet simulation of an entry on the live sealed 16:00 round (31 assets, configuration `active`) succeeded at 56,671 compute units, the same as Peter's measurement. Both APIs then built that entry (HTTP 200, nonce 0). Nothing was signed or sent.
+- **Rules for agents:** Any new Epoch transaction builder must start with the 256 KB heap request; the program fails to read its accounts on the default heap.
+- **Refs:** commits `7ce2c40`, `5e7c690`.
+
+### 2026-10-25 · Peter (Codex) · Fresh reset target and committed release preparation
+
+- **Area:** Ignored fresh-generation preparation, inventory and release artifacts; no live protocol mutation.
+- **What:** Peter requested tomorrow noon for the new benchmark/reference origin. Recorded 26 October 2026 12:00 UTC (13:00 Lagos), with the first Epoch 12:00–16:00 UTC using existing scheduling. The target remains unarmed pending readiness; an elapsed boundary requires explicit rescheduling. Joel was emailed the target and unchanged Pause B requirement.
+- **Verification:** Rebuilt committed `ef3c861` Basic/Epoch artifacts with pinned Agave 2.2.1/platform-tools v1.48 and locked dependencies. Separate production and devnet compiled runtime suites pass: Basic 60 production and 63 devnet; Epoch/combined 22. Initial test-artifact/feature mismatch was corrected before complete reruns. The separate Linux publisher Docker build is in progress on the VM; no installation/restart occurred.
+- **Open:** Latest inventory retains the same three approved owners, economic request records and custody bytes, but routine publications changed backing and rounding balances. The discard/archive step is held for Peter's required economic-inventory review. No archival, collateral movement, live upgrade or admission occurred. Preserve the unrelated uncommitted Alchemy entry.
+- **Refs:** Private `.cox/fresh-generation-preparation.json`, `.cox/fresh-release-ef3c861/contract-build.json`; Joel email `1a174a4ce99cb89f`.
+
+### 2026-10-25 · Peter (Codex) · Inventory approval and exact-origin capture preflight
+
+- **Area:** Ignored release/capture preparation and immutable cloud evidence; no live protocol mutation.
+- **What:** Peter approved excluding the same three test positions despite routine revaluation. Their accounts and collateral remain untouched. The updated81-account inventory was stored create-only through the VM's existing archive identity and downloaded with matching SHA256 `6d9932ce7de2d9f8207866332171b02d6b32032d50c87923c774d552692c4b7b`. The expired local project login was not replaced or given wider permissions.
+- **Verification:** An ignored one-off Rust exact-capture helper reuses the committed publisher's feed, trusted-signer and origin validation functions. A real31-feed exact-second preflight at1792960753000000us passed, with zero transactions and0600 create-only output. This test capture must never seed production genesis. Linux helper compilation and the production timer are not complete; no publisher source was modified.
+- **Schedule:** Use Peter's allowed four-hours-later option:26October12:00UTC origins; Basic admission lower bound and first Epoch16:00UTC, closing20:00UTC. Joel received this clarification. Admission still requires PauseB. All targets remain unarmed pending release readiness.
+- **Open:** The release build remains isolated on the VM. Admin has8.296345732devnetSOL; Basic's temporary upload buffer plus allocation growth needs about9.68SOL. Public faucet request failed; Peter was asked for2–3devnetSOL. No collateral, operator funds, upgrade authority or live service configuration was changed. Preserve unrelated uncommitted Alchemy records.
+- **Refs:** Private `.cox/fresh-generation-preparation.json`, `.cox/fresh-release-ef3c861/preflight.json`, `inventory-cloud-archive-result.json`, `exact-capture/preflight-result.json`; Joel email `1a174c74c55b8d1a`.
+
+### 2026-10-26 · Peter (Codex) · Fresh release deployed and legacy generation archived
+
+- **Area:** Basic/Epoch devnet programs, legacy pool2/config2 and immutable cloud archives.
+- **What:** Supersedes the pending funding/upgrade/archive status in Peter’s25October “Fresh reset target and committed release preparation” and “Inventory approval and exact-origin capture preflight” entries. Peter funded the existing deployment wallet; committed ef3c861 Basic/Epoch executables were upgraded, downloaded at finalized and matched their reviewed hashes. Authorities and KMS boundaries are unchanged. After intake pause and a final81-account inventory with the same three approved test owners, Basic2 and Epoch config2 were atomically Archived; global Basic intake remains paused. Reactivation simulations reject both archived instances. No collateral moved, positions migrated or refunds executed.
+- **Verification:** Existing units, liabilities, custody bytes and request records were preserved. Full stopped legacy state was archived create-only and downloaded with matching SHA25638d5125002868a61ca407c21ad190692cd122018df8650061341679cee664337. Genuine publications0–61 were individually exported and verified without inventing a missing record. The prior incremental-backup cold run timed out; the complete immutable snapshot and individual exports provide preservation. Original VM files remain intact.
+- **Rules for agents:** Legacy publisher/preview services and backup timer are deliberately stopped/disabled. Do not restart them against archived instances or recover new state from their directory. New pool3/config3 do not exist yet; admission remains gated by PauseB. Preserve the unrelated uncommitted Alchemy records.
+- **Refs:** Private `.cox/fresh-release-ef3c861/basic-deployment-verified.json`, `epoch-deployment-verified.json`, `legacy-archive-verified.json`, `stopped-legacy-cloud-archive-result.json`.
+
+### 2026-10-26 · Peter (Codex) · Exact noon capture armed after VM rehearsal
+
+- **Area:** Ignored operational Linux release and one-off exact Pyth capture; existing publisher remains stopped.
+- **What:** Committed ef3c861 Linux publisher and separate exact-capture helper builds completed and their ELF/source hashes were verified. Both binaries were installed in the versioned release directory without changing the current publisher service. The helper successfully verified all31 real signed feeds at exact1792971905000000us under the restricted cox-publisher account. It submits zero transactions. A synchronized-clock systemd timer now preconnects26October11:59UTC and captures only12:00UTC1793016000000000us. No automatic retry or later-price substitution is allowed; output is create-only0600.
+- **Rules for agents:** Capture alone does not initialize or activate markets. Actual genesis requires that exact capture and the approved fresh-generation bindings. Basic admission lower bound and first Epoch remain16:00UTC, closing20:00UTC; PauseB still gates admission. Do not use either rehearsal capture as production origins. The one-time12:01UTC follow-up is read-only verification, not an unattended rollout.
+- **Open:** Disabled fresh-generation signer image built but artifact upload was denied for the VM identity; the existing local project login is expired. Peter was asked to reauthenticate. No IAM expansion, signer revision, role key, default traffic or live signer policy changed. Fresh pool3/config3 are not initialized. Preserve unrelated uncommitted Alchemy evidence.
+- **Refs:** Private `.cox/fresh-release-ef3c861/publisher/release.json`, `exact-capture/provenance.json`, `exact-capture/armed.json`; source ef3c861.
+
+### 2026-10-26 · Peter (Codex) · Business account owns release access
+
+- **Area:** GCP release authentication; operational signer upload.
+- **What:** Peter corrected the account assumption: use hello@wades.io for project work, not his personal account. Direct IAM permission checks confirm its existing artifact upload/download, signer service get/update, service usage and service-account actAs permissions. The isolated disabled signer image was uploaded successfully using this identity without changing IAM.
+- **Rules for agents:** Check the active business identity and resource-specific permissions before assuming an expired personal login is a blocker. Never request personal-account reauthentication when the authorized business identity already has the required access. The VM identity’s upload denial does not establish that Peter lacks upload access. Short-lived upload credentials were passed privately to a temporary Docker configuration and removed afterward; no keys or credentials are committed.
+- **Refs:** Private `.cox/fresh-release-ef3c861/business-account-permissions.json`, `push-signer-business.py`. Supersedes the expired-project-login blocker in the earlier26October “Exact noon capture armed after VM rehearsal” entry.
+
+### 2026-10-26 · Peter (Codex) · Fresh-generation signer canaries verified
+
+- **Area:** Existing eox-signer Cloud Run service and ignored deployment bindings; committed ef3c861 signer source.
+- **What:** Using Peter’s corrected business account hello@wades.io, uploaded and deployed disabled and enabled fresh-generation canaries with zero default traffic. Enabled revision eox-signer-fresh-ef3c861-enabled uses image c43979ed9b475b77129e3fdb3b5a2f948b47d7b5ad61e3f24e57e1b053b8462d and the reviewed pool3/config3/shared-registry/generation bindings. Configuration changes between candidates are only the two protocol enable flags. All38 individual instruction policies and four existing combined shapes pass; wrong pool/admin instruction/unsafe writable access/excess priority remain rejected.
+- **Verification:** Existing publisher IAM identity authenticated to both canaries and returned the unchanged operator/key directory. Default traffic, every existing tagged revision, signer service account, canonical audience and protected RPC environment values remain unchanged. No signature was requested; no pool/config initialized or admission opened. Temporary business-account upload credentials were removed after use. The prior expired-login blocker is resolved without using the personal account or changing IAM.
+- **Rules for agents:** New publisher must use the fresh-generation tag with its existing canonical signer audience and KMS operator; do not repoint default or faucet traffic. Actual genesis still requires the approved26October12:00UTC signed capture. PauseB and16:00UTC admission lower bound remain in force. Preserve uncommitted Alchemy evidence; current operational log entries are uncommitted pending approval.
+- **Refs:** Private `.cox/fresh-release-ef3c861/signer-fresh-rollout-verified.json`, `signer-fresh-policy-tests.json`, `business-account-permissions.json`.
+
+### 2026-10-26 · Peter (Codex) · Early Pause B preparation handed to Joel
+
+- **Area:** API integration handoff only; no API/UI implementation or admission change.
+- **What:** At Peter’s request, emailed Joel alone the prepared pool3/config3/registry/on-chain generation identities, CRYPTO0 and separate Epoch mapping, isolated archive/preview/notification prefixes, current SDK/fixtures, reference scales and exact26October12:00UTC capture/16:00–20:00UTC Epoch schedule. Sent explicit PauseB evidence requirements for both Cloud Run and VM. New accounts still depend on the noon capture and are not initialized.
+- **Rules for agents:** Joel can stage configuration now but must not switch consumers or start missing-account polling against uncreated instances. No old-generation caches/history/submissions may be reused. Final methodology/version addresses and digests plus runtime feed identity must come from verified initialization, not guesses or the on-chain generation hash. Admission stays closed until actual deployed evidence passes PauseB;16:00 is only the earliest bound. The first round can only be instantiated at its real boundary.
+- **Refs:** Email1a17587e4593a7f9; `packages/cox-client/README.md`; private `.cox/fresh-generation-preparation.json`. No credentials or Godwin CC were included.
+
+### 2026-10-26 · Peter (Codex) · Post-capture receipt preparation rehearsed
+
+- **Area:** Ignored operational receipt helper and existing compiled publisher/SDK sequence; no financial implementation changes.
+- **What:** Rehearsed zero-transaction fresh-receipt preparation on the VM from the separate signed test capture. Native validation produced a31-asset schema2 genesis canonical of3304bytes. The helper defaults to the exact approved production target and refuses missing/wrong-time/wrong-roster or existing output; its test output is separately named and must never initialize live accounts. Reviewed actual contract/SDK/signer instruction ordering for direct genesis.
+- **Rules for agents:** Seal genesis in a standalone operator transaction before the pool exists. Basic dynamic initialization already sets2bps/cap200000 and Preparing; do not add a redundant fee schedule. Uninitialized Preparing genesis may execute after the noon capture while strictly before16UTC under the existing contract exception. Global unpause does not authorize per-instance activation. Keep both new lifecycles Preparing until PauseB clears, with no admin/upgrade keys copied to VM.
+- **Refs:** Private `.cox/fresh-release-ef3c861/prepare-origin-receipt.py`, `exact-capture/receipt-preflight-result.log`; `.cox/fresh-generation-preparation.json` postCapturePreparation. Actual noon production capture and all live section4 initialization remain pending.
+
+### 2026-10-26 · Peter (Codex) · Remaining section-four preparation completed before capture
+
+- **Area:** Ignored cutover commands, SDK admin/operator preparation, signer transport, runtime installation and verification; no protocol/API/UI source edits.
+- **What:** Completed32 guarded instruction steps and next-safe-step selection from confirmed accounts, separate local admin and existing KMS operator paths, durable draft/signature/submission journals, identical-byte recovery and finalized chain-readiness proof generation. Runtime preparation uses native receipt/config/history validation and generation-isolated seed storage. Installation requires fresh finalized proof, preserved archived instances and stopped services; explicit startup retains Preparing and changes only the signer endpoint in the existing private environment. A one-shot cloud verifier checks actual publication1, fresh31-asset previews and shared notifications before the final Joel handoff. No admission-opening instruction is present.
+- **Verification:**39 offline state transitions/negative guards,38 dispatcher/transport checks, six native runtime cases and strict TypeScript/Python checks pass. All32 transaction encodings fit their packet bounds (largest admin903bytes, operator661bytes). Rehearsal receipts cannot execute. Admin/operator funding is sufficient; that bounded preflight used one Solana getMultipleAccounts call. Operational commands are staged, but configs/state are not installed and services remain stopped. Optional helper build was canceled after cache eviction; no extra Rust binary or production source change resulted. The existing Linux publisher remains the verified ef3c861 build.
+- **Rules for agents:** Do not call preparation complete until runnable initialization, installation, recovery and verification commands are checked. This entry establishes pre-capture readiness, not Section4 completion. Actual exact26October12:00UTC capture, live initialization/genesis, runtime startup/cloud verification and final producer values remain pending; then enter PauseB. Keep both lifecycles Preparing and admission closed until deployed API evidence passes. Verify seed byte equality before starting services, not afterward. Do not roll back to archived configuration or substitute later prices. Preserve uncommitted Alchemy records; current completion log topics remain uncommitted.
+- **Refs:** Private `.cox/fresh-release-ef3c861/section4-pre-capture-preparation.json`, `admin-preparation/offline-verification.json`, `operator-bridge/offline-verification.json`, `runtime-preparation/commands.json`; Joel preparation email1a17587e4593a7f9. Read-only follow-up explicitly scheduled12:01UTC; actual origin timer remains11:59UTC preconnect for12:00UTC capture.
+
+### 2026-10-26 · Peter (Codex) · Exact noon genesis initialized and producer handoff verified
+
+- **Area:** Authorized devnet fresh-generation initialization, isolated native publisher/preview/archive runtime and Joel's PauseB handoff; no API/UI implementation.
+- **What:** The exact26October12:00UTC signed31-feed capture succeeded. Native validation sealed canonical digest9e1bb32460e5414ea012782cf70141294faf878a609b5d1faa48173edfb9463c. Basic3 and Epoch config3 were initialized Preparing; genesis publication1 is batch0 with zero predecessor, benchmark/display references100, zero units/liabilities and empty dual vaults. Shared registry94dv…Y9Fb/versionADvc…PW2w binds the new generation; CRYPTO0 and LIT31 are preserved. Old instances remain Archived; no discarded position was migrated/refunded and no old collateral moved.
+- **Verification:** Finalized chain proof passed before runtime installation. Native config/seed bytes and permissions were verified before startup. Both new services are active with zero automatic restarts; initial backup succeeded. Actual cloud publication1 matches local preserved bytes;31-asset preview age1.09seconds and confirmed shared notifications passed. A20-second idle check left native RPC counters unchanged at84; these include bounded startup/active initialization work, not an assertion of zero setup traffic. Subsequent live methodology/confirmed benchmark movement is expected;100 is an origin, not a permanent held value.
+- **Rules for agents:** Final initialization-ready handoff was emailed to Joel alone, message1a1787679c42cce3. Both APIs must now switch and provide independent PauseB evidence. Admission remains closed.16:00UTC is the earliest bound; actual permissionless16:00–20:00 round preparation/roster/builders must pass before opening. Do not fabricate an earlier or future round, publication0, API readiness or product-health result. Notification-run generation and native config identity are distinct from the on-chain generation. Preserve uncommitted Alchemy records.
+- **Open:** PauseB and Section5 live acceptance remain. Generation3 cloud retention prefixes also require final policy verification; existing history must remain preserved. No new source commit or admission change was performed in this cutover.
+- **Refs:** Private `.cox/fresh-release-ef3c861/capture-noon-verified.json`, `production-admin-plan-v2.json`, `finalized-chain-proof-recovery.json`, `pause-b-producer-handoff.json`, `live-startup-quiet-check.log`; committed source ef3c861.
+
+### 2026-10-26 · Peter (Codex) · Fresh bootstrap operational guards corrected without policy expansion
+
+- **Area:** Ignored one-off cutover helpers; deployed contracts, signer permissions and native binary remain unchanged.
+- **What:** The operator signer correctly rejected pre-vector pool growth because its dynamic linkage expects populated classes. The deployed contract explicitly permits the local administrator to pay for bounded pool growth; four reviewed allocations used that existing admin path, leaving KMS/admin boundaries intact. The rejected unsigned draft is preserved separately. Newly allocated staging accounts legitimately contain only discriminators with schema0; the cutover reader now accepts only exact8192-byte, correct-owner/discriminator, otherwise-all-zero staging before genesis. Public SDK readers were not relaxed.
+- **Verification:** Revised32-step wire plan passed encoding/policy bounds and strict helper TypeScript checks. Initial preview startup failed closed because the generation parent was root-owned0750 and the service could not create adjacent spools. Corrected parent to cox-publisher:cox-publisher0750; existing state was preserved and both services recovered. Installer/check helpers now require writable service-owned parent. Cloud verifier was corrected to the existing publication-archive/v2 string sequence/batch fields, then actual cloud evidence passed.
+- **Rules for agents:** Rehearsals must exercise allocation-before-vector population, schema-zero staging and service-user spool creation through actual startup. Do not widen signer policies or accepted public account schemas to hide an operational bootstrap mismatch. Never delete or reseed generated state merely to rerun an initial byte-equality check. Retain failed journals and prove confirmed state before replacement attempts.
+- **Refs:** Private `.cox/fresh-release-ef3c861/execution-journal/rejected-operator-growth`, `runtime-preparation/recover-start.py`, `runtime-preparation/install-stopped.py`, `runtime-preparation/verify-installed.py`; deployed grow_dynamic_account and initialize_staging handlers.
+
+### 2026-10-26 · Peter (Codex) · Pause B passed against both APIs and finalized current Epoch
+
+- **Area:** Read-only API/chain verification plus approved permissionless round preparation; no API/UI code or lifecycle activation.
+- **What:** At16:24:38UTC independently verified both public CloudRun and VM APIs against finalized slot515390308: Basic3/config3/shared registry and generation match, CRYPTO0/31underlyings/LIT31, current methodology and scales, fresh one-second previews, and contiguous publications1–5 with no fabricated0 or old pool history. Both report Preparing and closed entry gates. No email acknowledgement was used as exit evidence.
+- **Verification:** The public API-built current16:00–20:00UTC preparation transaction byte-matched the canonical SDK instructions plus the existing256KiB heap request, and finalized using only the isolated test payer. Both APIs then discovered the sealed31-asset roster from the correct state field. Every displayed origin matches the finalized account; the frozen registry version isADvcet2j1BGtmpPzfCwsvJYvEQNhKz4jPGHC2WxRPW2w. Initial simulation failure was insufficient test-wallet rent, resolved by0.6devnetSOL from the existing deployment wallet; no collateral was touched. No admin/operator signature was needed for round preparation.
+- **Rules for agents:** PauseB is cleared; admission has NOT been opened by this verification. Current Epoch53cL9qqae1wuPi9Xre77cMTWoy7gXDV6TfpFhJokhrLF closes exactly1793044800. Lifecycle activation and Section5 Basic/Epoch/successor/inclusion acceptance remain. API verification is not public UI health certification. Keep unrelated Alchemy records and these new log topics uncommitted pending approval.
+- **Refs:** Private `.cox/pause-b-20261026/verification.json`, `public-current.json`, `vm-current.json`, `prepare-step-0.json`, `preparation-transactions.json`; finalized preparation5sGt6AiWJHfCeN7heXxPfruYcXMk3s2xbma9XkzP2rmgTY1LmUgPfKaW59Jr4PdxWmW99xpJm8iNx1QpayX8rGtB.
+
+### 2026-10-26 · Peter (Codex) · Fresh admission activated and Basic API roundtrip passed
+
+- **Area:** Authorized fresh-generation lifecycle activation and Section5 live acceptance; no source/API/UI edits.
+- **What:** After independently passed PauseA/B and Peter's explicit proceed instruction, atomically activated Basic3 and Epoch config3 at16:30UTC. Finalized signature5UJWvmgYbtoxNHBt4kRsV9TZvahdETrAv97KLkvWkdMWYfPajSFrAtxTD1ADMohBncaYEJekvhundQqSYEiKqrmr. Both deployed APIs report Basic open and current Epoch entriesOpen. Old Basic2/config2 remain Archived.
+- **Verification:** Real deployed-API Basic BTC-class1 deposit1000000test collateral, future-publication fill with fee200, full redemption with fee199, then withdrawal999601 all finalized. Isolated owner position has zero available/locked units and zero payable. Test-token balance reconciles5000000→4999601. This is rlUSD test collateral, not official-USDC minting. Current Epoch remains16:00–20:00UTC; its entry/payout/withdrawal acceptance is not complete.
+- **Rules for agents:** Do not re-pause the active market merely because an acceptance helper finishes. No old account migration/refund/sweep occurred. Preserve transaction journals and unrelated uncommitted Alchemy records; activation/acceptance log entries still require separate commit approval.
+- **Refs:** Private `.cox/section5-20261026/activation.json`, `public-active.json`, `vm-active.json`, `basic-roundtrip.json` and per-operation finalized journals.
+
+### 2026-10-26 · Peter (Codex) · Epoch API entry needs the same heap request as preparation
+
+- **Area:** Section5 live API blocker owned by Joel; no API implementation changes by Peter.
+- **What:** With the active sealed31-asset current round, public epoch-entry builder simulation failsHTTP422/ProgramFailedToComplete before returning an unsigned transaction. Canonical SDK Queue simulation without a heap request reproduces the access violation; the identical instruction with requestHeapFrame262144 succeeds at56671CU. No increased compute-unit limit is needed for that queue test. No Epoch acceptance entry was signed or submitted.
+- **Rules for agents:** Joel must apply the existing preparation heap treatment to entry and check all Epoch builders, test the real sealed31-asset account, then deploy both consumers. Preserve the unchanged exact20UTC close; do not bypass the API to claim its acceptance passed, alter the contract, restart the publisher or substitute later closing data. No runtime source change is required by the diagnosis. PauseB producer/reader/preparation checks passed; this is the subsequent active-entry acceptance blocker.
+- **Open:** Await Joel's deployed builder fix before the two acceptance entries. Closing/payout/withdrawal/successor and restart-free inclusion acceptance remain unfinished.
+- **Refs:** Private `.cox/section5-20261026/epoch-entry-diagnostics.json`, `diagnose-epoch-entry.mts`; actionable email sent to Joel only.
+
+### 2026-10-26 · Peter (Codex) · Generation-three retention template prepared
+
+- **Area:** `deploy/dev/cox-archive-lifecycle.json`, existing publisher/deployment READMEs.
+- **What:** Live bucket lifecycle still expires only legacy pool2 previews/notifications and basic2 native manifests after seven days. Prepared the same seven-day policy for pool3 preview/notification and native-manifest prefixes, preserving every existing rule. Current deployment docs now distinguish the active fresh generation and verified Basic API roundtrip from unfinished Epoch acceptance. No new plan/document file was introduced.
+- **Rules for agents:** Template is not applied yet; request scoped commit/push and retention rollout approval. Never expire durable publication history, recovery objects or legacy-generation account/state archives through these rules. Existing Alchemy records remain uncommitted. Use the business identity with explicit colosseum-eox billing/quota context; a default unrelated quota project is not an IAM-expansion requirement.
+- **Refs:** Private `.cox/section5-20261026/live-bucket-lifecycle.json`; existing lifecycle JSON and READMEs. Financial services need no rebuild/restart for this bucket policy update.
+
+### 2026-10-26 · Peter (Codex) · Pool-three transient retention applied and verified
+
+- **Area:** Existing publication archive bucket lifecycle; committed deployment template8559937 and separate verification-log commits pushed through8d0aee3 on working.
+- **What:** Following Peter's explicit scoped commit/push/retention approval, applied and read back the exact committed seven-day rules for six explicit transient prefixes: legacy/current previews and chain notifications, legacy basic2/current pool3 native manifests. Permanent publication history, recovery objects and generation archives are outside these rules. No financial service restart was required.
+- **Verification:** Live lifecycle JSON equals the committed template byte-equivalent after JSON decoding. All three uncommitted Alchemy billing topics remain uncommitted; unrelated stashes and files are preserved. This supersedes the pending-rollout status in “Generation-three retention template prepared.”
+- **Refs:** Commit8559937; private `.cox/section5-20261026/retention-verified.json`, `retention-after.json`, `approved-agent-commits.json`.
+
+### 2026-10-26 · Peter (Codex) · Epoch snapshot composition and cleanup repair approved
+
+- **Area:** Native publisher Epoch snapshot planning/execution/recovery, backup allowlist/test and publisher service restart backoff.
+- **What:** Live31-asset entry acceptance exposed a staged snapshot crossing the unchanged five-second freshness limit, followed by premature unsealed cleanup rejected by the signer's60-second rule. Publisher was stopped to end the restart/RPC loop; queued lots and custody remain intact. Two API entry transactions are finalized but not yet proven executed. Peter explicitly approved scoped repair commits and immediate committed-source rollout.
+- **Verification:**228 native tests pass, including five-second freshness,31/61-feed snapshot initialization/growth/price pages/seal/two executions/rent-close wire plans2195/3795bytes, bounded cleanup59→60 eligibility, duplicate/overflow/restart recovery and immutable backup/restore of cleanup timestamps. The service template retries at60seconds with three starts per ten minutes. Price-age, signer policy, contracts and exact closing timestamps are unchanged. Actual live repair results remain pending rollout.
+- **Rules for agents:** Cleanup waits must not block fresh Epoch work or introduce idle HTTP. No Active→Preparing hold was signed/submitted: lifecycle states cannot be reused as pause controls. Markets remain Active with explicitly unavailable publisher feed during repair; never archive them as a temporary pause. Inclusion remains unscheduled until repair and deployed API roster-adoption gates pass. Preserve uncommitted Alchemy records.
+- **Refs:** Private `.cox/section5-20261026/epoch-repair-tests.log`, `epoch-signer-linkage-result.json`, `epoch-signer-checkpoint.json`; native snapshot regression tests. No admin/operator key or permission boundary changed.
+
+### 2026-10-26 · Godwin (Claude Code) · Epoch entry flow, entry ticket, Portfolio balance and profile
+
+- **Area:** `apps/web`.
+- **What:**
+  - **Epoch entry:** a guided flow replaces the coin board and side entry panel. Supersedes the layouts in Godwin's 2026-10-25 Epoch entries.
+    - **`/epochs`:** the hero, then one card: "Which performer do you think will beat the market?" with **Pick your performer**. It becomes "Continue your entry" while picks are in progress, and **Your team** once the wallet has an entry in the round: the performer in a highlighted badge, the 29 coins with their moves since execution, and a link to enter another performer.
+    - **`/epochs/pick`:** a searchable list of the round's assets with sparklines and moves. Tapping a row picks the performer.
+    - **`/epochs/basket`:** the basket of 30. A 30-coin round needs no choice, 31 to 59 coins start full and the user leaves coins out, and 60 or more start empty and the user picks 29. A 350px entry ticket on the right lists the performer and the coins left out or picked, preset amounts that set rather than add, the amount that goes into the pot (gross minus the 0.02% fee, capped at $0.20) with a ? breakdown, and **Enter round**.
+  - **Payment:** the ticket pays with USDC or rlUSD, whichever balance covers the amount. When neither does, the button is **Deposit** and opens the Faucet.
+  - **Picks:** kept per round in session storage (`relative_epoch_picks`) through `EpochPicksProvider` in `epochs/layout.tsx`. The wallet's lots are cached in memory, so returning to `/epochs` never flashes the empty card.
+  - **Portfolio:** a **Wallet balance** card (USDC, rlUSD, devnet SOL) and a profile card. The profile shows a DiceBear `glass` avatar, the Google name and email when signed in with Google, and every wallet on the account with a copy button. `useSigner()` now has a `profile` field.
+  - **Trading gates:** `preparing` and `archived` have their own wording. The estimate bar no longer shows "Estimate paused" and keeps "Last settled on chain".
+  - **Verified:** 142 web tests, the type check and `next build --webpack` pass. Every step was checked in the browser at 1440px on devnet pool 3 with a Phantom wallet.
+- **Rules for agents:**
+  - Never compute an Epoch payout or multiple in the web app; the ticket shows only the amount that goes into the pot.
+  - DiceBear receives a SHA-256 hash of the wallet address as its seed, never the address.
+  - Keep the Epoch basket at exactly 30 coins (`EPOCH_BASKET_SIZE`).
+- **Open:**
+  - **Not checked:** a full entry submitted from the new ticket, filled and settled; Google sign-in on the profile card; phone widths.
+  - **Privacy Policy:** does not name DiceBear, CoinGecko or DefiLlama (Godwin).
+  - **Hero pot:** counts only executed stake, so queued entries show as a pot of 0.00.
+  - **Joel/Peter:** the live API returned `NO_PREVIEW` for part of 26 Oct, which blanked the moves.
+- **Refs:** commits `4806360`..`632f7f7`.
+
+### 2026-10-26 · Peter (Codex) · Snapshot repair deployed and existing Epoch lots executed
+
+- **Area:** Native publisher and preview exporter, generation three; source808fdc0, releasef377aea on working.
+- **What:** Installed verified Linux binary SHA256 `7bc226d8ae883f1f8e27ca682e907ffe7aa4e60e5ead0b1c1c61b87038b6034d` at19:35UTC with unchanged configuration hashes. After recovery, the two already-submitted acceptance lots executed at1793044039(19:47:19UTC), each preserving its30-member basket and references. Basic history advanced to sequence8; public preview at19:50UTC reported age0 and stale=false. Current round closing remains1793044800(20:00UTC).
+- **Verification:** Both service processes active with zero automatic restarts. Actual unsigned31/61-feed contract simulations passed344401/509238CU and existing signer linkage; simulation inputs were explicitly placeholders, while real executed lots used the live publisher. Exact closing, payout, withdrawal and successor acceptance remain unverified. Additional live entries exist; do not assume this round contains only our two test lots.
+- **Rules for agents:** Supersedes the unexecuted/pending-rollout facts in “Epoch snapshot composition and cleanup repair approved.” Peter explicitly directed KEEP publisher running after a bounded recovery retry. The30-asset expansion is NOT scheduled; no20UTC inclusion claim is valid. The attempted restoration email to Joel was rejected and was not sent. Preserve all current positions/custody and uncommitted Alchemy records.
+- **Refs:** Private `.cox/section5-20261026/epoch-recovery-status.json`, `repair-public-api.json`, `atomic-repair-live-simulation.json`; VM release installation.json. This entry remains uncommitted.
+
+### 2026-10-26 · Peter (Codex) · Additional publication deadline repair held uncommitted
+
+- **Area:** `apps/cox-publisher/native/src/executor.rs` only; deployed source remainsf377aea.
+- **What:** Actual recovery exposed a Basic publication rejected with CommitDeadlinePassed: its19:37:06 cutoff reached send at19:37:13. Prepared instruction-derived Basic deadlines so Epoch staging/trimming cannot bypass the five-second cutoff, and a check after successful signing that returns StaleDraft for signatures arriving at/after expiry. All230 native tests pass, including two regressions; no contract/signer/price-age change.
+- **Rules for agents:** Peter declined the new commit/rollout request and instructed “Leave changes uncommitted.” Do NOT commit, push or deploy this correction without later authorization. Keep the current publisher running as explicitly directed. A running process is not proof all deadline failures are resolved. Do not send the rejected Joel email again without authorization.
+- **Refs:** Private `.cox/section5-20261026/repair-rejection-diagnostic.json`, `expiry-repair-all-tests.log`; uncommitted executor diff. Keep this log topic separate from source and existing Alchemy topics if future commit approval arrives.
+
+### 2026-10-26 · Peter (Codex) · Fresh reset timing and retained history
+
+- **Area:** Fresh Basic4/Epoch4 preparation and isolated generation storage; no live cutover yet.
+- **What:** Peter ordered a fresh generation after the generation-three outage. Approved exact origin is27October05:00UTC(06:00Lagos), Basic admission05:15UTC and first full Epoch08:00–12:00UTC. Initial universe stays31 assets with CRYPTOclass0. All30 previously approved additions must follow baseline activation and the first Epoch opening; their replacement activation timestamp is not approved yet.
+- **Rules for agents:** Preserve old accounts, custody, claims and history without migrating/refunding discarded test positions. Repeat the final known-owner inventory before cutover. Missing exact origin requires explicit rescheduling. Current publisher stays running during preparation/builds. A schedule is not operational readiness: production capture, signer binding, release installation, API selection and guarded initialization must be verified before claiming readiness.
+- **Refs:** Private `.cox/fresh-reset-20261027/bindings.json`, `preparation-checklist.json`, `archive-verification.json`. Preliminary88-account inventory has only known test owners and is create-only archived with byte-exact cloud readback.
+
+### 2026-10-26 · Peter (Codex) · Prepared deadline and executable inclusion guards
+
+- **Area:** Native publisher executor, chain reads and inclusion admission; changes remain uncommitted and undeployed.
+- **What:** Prepared instruction-derived Basic deadlines with a post-signing expiry check, recoverable stale confirmed-clock handling and batched per-round custody reads. Inclusion admission now checks actual composed transaction capacity instead of a literal61-asset branch. It rejects a candidate that cannot atomically stage and execute within the existing packet/growth limits before imposing an activation hold.
+- **Verification:**235 native tests pass, two optional tests ignored. Known per-round read comparison reduced six HTTP calls to three with identical returned account bytes. Wire capacity is not a compute/latency guarantee: the actual31→61 running-services rehearsal is separately recorded when complete. Storage support for255 assets must not be advertised as verified execution capacity.
+- **Rules for agents:** Preserve five-second price freshness, final confirmed-state/signing validation and current economic rules. This includes the earlier held deadline correction and requires renewed explicit commit/release approval; it does not override Peter's earlier leave-uncommitted answer. Keep Alchemy records uncommitted.
+- **Refs:** Existing publisher README; private `.cox/section5-20261026/financial-isolation-all-tests.log`, `epoch-batch-read-latency.json`.
+
+### 2026-10-26 · Peter (Codex) · Prepared financial failure isolation
+
+- **Area:** Native publisher runtime and remote signing error classification; uncommitted and undeployed.
+- **What:** Transient signer transport/408/429/5xx failures retain bounded retry behavior. Auth/policy/malformed-signature failures quarantine financial publication with explicit unhealthy feed status, while validated Pyth ingestion, benchmark calculation and preview/archive production continue. Quarantine performs no further financial RPC/sign/send work and requires operator intervention; genuine storage corruption remains fail-closed.
+- **Rules for agents:** Never describe a quarantined financial worker as healthy because its process or price stream is alive. Do not broaden signer permissions or silently retry policy denials. Preserve event-driven wakeups and the shared20-minute safety reconciliation; no rapid idle HTTP fallback was added.
+- **Refs:** Runtime/signing regression tests and existing publisher README;235-test suite includes continuing ingestion/adoption with zero RPC and unchanged quarantine status across the safety boundary.
+
+### 2026-10-26 · Peter (Codex) · Disabled fresh-four signer handoff prepared
+
+- **Area:** `apps/signer/config/dev-dynamic.json`, generation-linkage tests and private initialization helpers.
+- **What:** Updated the disabled release template to fresh Basic4/Epoch4 targets while carrying the already-operated Basic/Epoch instruction rules and their existing writable ceilings. No admin/upgrade role, key, caller or policy scope was added.94 signer tests and type checking pass; private preparation verifies39 state-machine guards and38 wire/policy cases.
+- **Rules for agents:** This is a source template, not a deployed signer. Prebind and verify a separate fresh4-genesis revision/tag before origin; leave the current generation-three endpoint intact. Require approved committed source before release. Never transfer the local admin or upgrade key to the VM. Production initialization must use the exact signed05:00 capture and remain closed until the deployed API gate passes.
+- **Refs:** Private `.cox/fresh-reset-20261027/source-signer-review.json`, `preparation-checklist.json`; existing signer configuration/tests.
+
+### 2026-10-26 · Peter (Codex) · Full61-asset inclusion and frozen-round rehearsal passed
+
+- **Area:** Isolated local-validator rehearsal using actual deployed program artifacts, SDK, signer policy and current native modules; no live inclusion or source deployment.
+- **What:** Started with31 assets and a sealed31-asset Epoch. A deliberately missed capture left the old market operating and required rescheduling. Subsequent controlled signed activation expanded31→61 under one continuous publisher process4847, with one anchor adoption and61-feed subscription. Existing origins and executed baskets remained unchanged. The actual wrapper accepted a61-price global snapshot while selecting31 frozen prices for exact closing1793116800; commitment and every selected price were verified. Two owner withdrawals finalized; remaining custody4000 equals committed fees and claimable is zero. The automatic61-asset successor accepted and executed a30-member basket backed by new asset60.
+- **Rules for agents:** This proves local contract/runtime behavior with controlled feeds, not live Pyth latency or production inclusion. Keep the fresh live launch gated on approved committed release, deployed signer/API checks, exact05:00 signed capture and post-capture API proof. No live30-asset activation is scheduled yet.
+- **Refs:** Private `.cox/inclusion61-rehearsal/closing-verification.json`, `successor-executed.json`, `publisher-inclusion-report.json`; `.cox/fresh-reset-20261027/rehearsal-review.json`.
+
+### 2026-10-26 · Peter (Codex) · Resilience source release approved
+
+- **Area:** Publisher and disabled fresh-generation signer release source on working.
+- **What:** Peter explicitly approved scoped commits, push and prelaunch rollout after235 native tests,94 signer tests and the actual31→61/frozen-round/successor rehearsal. This supersedes the leave-uncommitted restriction on the earlier “Additional publication deadline repair held uncommitted” topic. Deadline3336ba8, capacityf9b6723, financial isolation8b3e955 and signer bindingc6fc49d are committed; installation remains a separately verified next step.
+- **Rules for agents:** Build only approved committed source; current publisher stays running during the build. Keep all three Alchemy billing topics uncommitted. Exact origin and deployed API gates still precede fresh admission; neither source approval nor a green local rehearsal proves live readiness. Keep agent topics in their own commits.
+- **Refs:** Source3336ba8..1a8e3a3; private `.cox/fresh-reset-20261027/approved-source-commits.json` and `rehearsal-review.json`.
+
+### 2026-10-26 · Joel (Claude Code) · Asset lists adopted in place; a stopped publisher shows as unavailable
+
+- **Area:** `apps/app-api` (`src/cox/chain.ts`, `src/cox/live-source.ts`, `src/cox/transactions.ts`, `src/cox/epoch-source.ts`, `src/cox/server.ts`, `src/main.ts`), `packages/app-api`; Cloud Run `cox-app-api-live`, dev VM.
+- **What:** Peter's 2026-10-26 emails, before the planned 31→61 asset change.
+  - **In-place adoption:** when a chain change shows the pool on a new methodology, the API adopts it without restarting; it no longer exits with "methodology changed". The new list must only add assets: same mode, origin, CRYPTO class and generation, and every existing asset keeps its id, class, Epoch id and Pyth feed (`adoptionProblem`). Trade builders, the server's class list, Epoch asset names and the preview identity switch together through `onAdopt`. Past publications keep their own lists, and a sealed Epoch keeps its frozen roster. Simultaneous refreshes adopt once.
+  - **Between change and adoption:** trades and quotes are refused while the pool's methodology differs from the adopted one. Cancel, refund and withdraw are not affected.
+  - **Rejected list:** the API keeps its last view and reports `status.chain.methodology.adoption: "rejected"` with the reason.
+  - **Stopped publisher:** while the change feed is unhealthy or a list was rejected, `status.trading.gate` is `unavailable` and `status.state` is `delayed`, with the on-chain lifecycle unchanged. New trades, quotes and Epoch entries are refused with the reason. This is not an on-chain pause.
+  - **Tests:** 158 pass, including 31→61 adoption on Peter's fresh `active` fixture with a real 61-asset methodology built by the SDK's encoder, simultaneous refreshes, a rejected change, trades before and after adoption, position growth to 8,192 bytes and a frozen 31-asset Epoch.
+  - **Outage:** `fc4e431` refused every trade and quote on Cloud Run with "the market is still loading" while the market was healthy. The fallback in `main.ts` used `??` on a function that returns `null` when healthy. Cloud Run served that from revision `00039-bvm` until `4657282` fixed it as revision `00040-cg7`. The VM ran `fc4e431` while the feed was unhealthy, which hid the bug, and now runs `4657282`.
+  - **Verified:** with the publisher stopped, the VM reported gate `unavailable`, state `delayed` and lifecycle `active`, and refused quotes with the reason. With it running, Cloud Run reports gate `open`, adoption `current` and quotes served; publications 1 to 10, no gaps.
+- **Rules for agents:** Never restart or exit the API to pick up a new asset list. Godwin: the web app needs wording for the new `unavailable` gate.
+- **Open:** Peter's 31→61 inclusion is not scheduled yet; check adoption live on both APIs when it happens.
+- **Refs:** commits `fc4e431`, `4657282`, `apps/app-api/README.md` (Pools that add assets).
+
+### 2026-10-26 · Joel (Claude Code) · Pool 4 switch staged, not applied
+
+- **Area:** `deploy/dev` (local branch `pause-b-pool-4`); Firestore `cox-app-api`.
+- **What:** Peter's 2026-10-26 generation-4 identities: Basic pool 4 `45jn5iDor3M4e8NsG8XL99528F3eeMYBYJrbyuZSmPPi` (checked as the program's pool 4 address), Epoch config 4 `BnSKCuZQ8ao6mpMKY7SSBTckkAmpiPD7pM2dnb8AT1UJ`, registry `EozvAzsy…GMM2n`, generation `f0130bd0…ebf1`, origin 1793077200 (27 Oct 05:00 UTC).
+  - **VM:** commit `331907c` on local branch `pause-b-pool-4`, not pushed, sets pool 4, Epoch config 4, the three `pool-4/` prefixes and the new state directory `/opt/eox/state/cox-app-api-live-pool-4`.
+  - **Cloud Run:** the switch is `COX_POOL_ID=4`, `COX_EPOCH_CONFIG=BnSKCuZQ…UJ`, the three `pool-4/` prefixes and `APP_API_HISTORY_GCS=gs://colosseum-cox-app-api-history-dev/pool-4/`, with RPC and secrets unchanged.
+  - **Isolation:** both `pool-4/` storage prefixes are empty, and Firestore `coxSubmissionsPool4` has its expiry policy.
+- **Rules for agents:** Do not switch either API to pool 4 before Peter's initialization-ready message; the accounts do not exist yet.
+
+### 2026-10-26 · Godwin (Claude Code) · Browser wallets connect directly; Privy is Google only
+
+- **Area:** `apps/web` (`signer.tsx`, `providers.tsx`, `wallet-button.tsx`); Vercel project `cox-web`.
+- **What:** Peter reported that connecting an external wallet got stuck. Privy's Solana wallet login failed with "Could not log in with wallet" and Phantom never showed a sign prompt.
+  - **Cause:** Privy's sign-in message always contains `Chain ID: mainnet` (checked in 3.47.0 and 3.51.0; it can't be configured). Phantom in Testnet Mode refuses to show it, with "the chain ID does not match the provided chain ID for verification".
+  - **Fix:** Privy now offers Google only (`loginMethods: ["google"]`, Solana wallet `createOnLogin: "all-users"`). The Log in dialog shows Continue with Google, then the installed browser wallets, which connect through wallet-adapter with no sign-in message.
+  - **Old sessions:** a leftover Privy session without Google, from the old wallet login, is logged out automatically, so the button no longer waits for a wallet that never connects.
+  - **Verified:** type check and 142 web tests pass. Phantom connected directly on devnet locally and on <https://getrelative.trade>; Godwin confirmed Continue with Google still logs in.
+  - **Deployed:** `5a2ab66` to production (`cox-9cuz5ieft-gef-228639f6`).
+- **Rules for agents:** Do not route Solana browser wallets through Privy's wallet login while the app runs on devnet. The Privy dashboard still has Solana wallet login enabled, which logs a harmless console warning; turning it off is Godwin's call.
+- **Refs:** commit `5a2ab66`.
+
+### 2026-10-27 · Peter (Codex) · Current pool roundtrip requested before any reset decision
+
+- **Area:** Existing live Basic3/Epoch3 through deployed API and unchanged publisher; private test evidence only.
+- **What:** Peter requested a real roundtrip to decide whether to retain the current benchmark and include assets in place. Basic BTC-class1 deposit1000000, redemption and withdrawal999601 all finalized successfully; fees200+199, remaining units/locks/payable zero. Existing test-wallet balance2999601→2999202 reconciles. Then one1000000rlUSD Epoch lot entered the current12–16UTC round and executed at1793109841, nonce0,30-member basket backed byBTC. Exact closing/payout/withdrawal remain pending16UTC(17Lagos).
+- **Rules for agents:** Do not reset, include assets, redeploy or restart the publisher for this test. Preserve old claims and every existing history. Local launchd com.relative.current-pool-roundtrip-1793116800 is armed for16:00:15UTC to verify exact closing, candidate payout, custody and deployed-API withdrawal; isolated test key stays local. It has bounded waits and durable journals; never create duplicate entries or blindly retry a signed withdrawal. A bounded COUNT=1 reporting follow-up is separate from the transaction runner. Do not resume old fresh-generation cutover without Peter's next decision. New test activity changes the earlier discard inventory; do not silently reuse its old baseline.
+- **Refs:** Private `.cox/current-roundtrip-20261027/basic-roundtrip.json`, transaction receipts, `epoch-lifecycle.json`, `run-epoch-close.py`. Basic signatures41rkGWgJ…S7tc/QnmJEWe2…8rF/4cVYzfCY…Gond; Epoch5KGvDAA5…EDQG. No source changes, commits or deployment performed.
+
+### 2026-10-27 · Peter (Codex) · Failed PYTH boundary cancelled before successor Epoch
+
+- **Area:** Live Basic3 shared registry and current12–16UTC Epoch; no source deployment or service changes.
+- **What:** Peter requested one existing-list inclusion, then asked to protect the upcoming Epoch close. PYTH's15UTC signed capture succeeded, but the required exact old-universe publication failed; runtime marked RescheduleRequired. The publisher stayed PID1367947 and ordinary publication resumed at15:00:15UTC. Confirmed31 origins, frozen31-asset round and executed30-member test basket remained unchanged. Cancelled only unconsumed scheduleV2 in finalized transaction2mPegYeGDaQoHpVDEZMEjQsYp7qmhLKjPgbHj7K5MpBjYnaVhQzUKrzfmWYMi4MGrUaLoGGrJWqw76wv6bq9Y8HD; registry pendingActivation is now0.
+- **Rules for agents:** PYTH is not active; do not add the remaining29 assets or declare inclusion passed. Do not reset/restart the current market. The exact-boundary transaction rejection needs diagnosis and the failed-candidate gate needs an isolated design before rescheduling. Preserve existing Epoch closing/withdrawal runner, verified armed for16:00:15UTC; no new entries or timing changes. This entry is uncommitted; preserve all uncommitted Alchemy topics.
+- **Refs:** Private `.cox/pyth-inclusion-20261027/activation-result.json`, `live-check.json`, `cancel-finalized.json`; `.cox/current-roundtrip-20261027/`.
+
+### 2026-10-27 · Peter (Codex) · PYTH failure diagnosis corrected
+
+- **Area:** Read-only signer/transaction evidence; corrects the earlier “Failed PYTH boundary cancelled before successor Epoch” diagnosis.
+- **What:** No signed exact-15UTC transaction was found in the reviewed audit interval. The transaction signed at15:00:19 used15:00:15 prices and finalized. The confirmed failure is the legacy controller's exact-boundary publication requirement/deadline; a Solana rejection of that exact-boundary transaction is not established. PYTH remains inactive and its failed schedule is cancelled.
+- **Rules for agents:** Do not repeat an unproved rejection as root cause. No replacement timestamp, remaining additions, reset or publisher restart is authorized by this diagnosis.
+- **Refs:** Private `.cox/pyth-inclusion-20261027/rejection-diagnosis.json` and signing evidence.
+
+### 2026-10-27 · Peter (Codex) · Current Basic and Epoch roundtrips completed
+
+- **Area:** Deployed pool3/API; supersedes the pending close in “Current pool roundtrip requested before any reset decision.”
+- **What:** Basic returned999601 from1000000rlUSD with zero remaining units/locks/payable. The existing12–16UTC Epoch lot closed at exactly1793116800, received the all-zero-score full1000000 refund including held fees, and withdrew successfully; final custody/liabilities were zero. The16–20UTC successor was open with its frozen31 assets. Completed one-time follow-up and local runner were removed.
+- **Rules for agents:** This verifies trading/settlement, not PYTH inclusion. Preserve current benchmark, origins and history; do not reuse the old discard inventory.
+- **Refs:** Private `.cox/current-roundtrip-20261027/epoch-roundtrip.json`, `closing-runner-finished.json`, `post-close-api.json`; withdrawal4wxjvf1E…j9gbu.
+
+### 2026-10-27 · Peter (Codex) · Prepared inclusion removes exact-publication coupling locally
+
+- **Area:** Basic/Epoch contracts and IDL, SDK, signer policy, Rust publisher and existing READMEs; source only, not deployed.
+- **What:** Schema2 schedules preserve signed admission timeT without gating the active registry. A fresh ordinary publicationC supplies the financial anchor; matching finalization plus activation commit atomically at actual registry timeE. In-process recovery/adoption preserves old origins, classes, custody and frozen Epochs. Bounded staging preallocation remains compatible with smaller publications. Pending Basic positions grow before their next accepted batch when the expanded class allocation requires it. No idle HTTP timer was added.
+- **Verification:** Native247, SDK109, signer99, compiled Basic65 and compiled Epoch23 tests pass; SDK/signer TypeScript checks pass. Controlled compiled-program rehearsal31→32 used one publisher process through adoption, frozen31-asset closing/withdrawals and32-asset successor preparation. Compiled maximum255 inclusion and subsequent pending-deposit execution pass. These are local controlled-feed tests, not live Pyth activation or live255 latency evidence.
+- **Rules for agents:** Consumers must accept registry-version/schedule schema2 and use registry effectiveFrom rather than capture time for opening selection. The fixture is `packages/cox/fixtures/generation/prepared-inclusion.json`. Joel received the compatibility heads-up; source approval, committed-source release and deployed consumer verification remain gates. Keep fresh4 disabled, the current live publisher running and all Alchemy entries uncommitted. No live inclusion is scheduled.
+- **Refs:** Existing publisher/SDK READMEs; private `.cox/prepared-inclusion-complete/completion-verification.json`, `.cox/pyth-inclusion-20261027/final-source-verification.json`; Joel email1a17ee877c2da7e8.
+
+### 2026-10-28 · Joel (Claude Code) · App API on schema 2 registry readers; images built with Cloud Build
+
+- **Area:** `apps/app-api/test`; Cloud Run `cox-app-api-live`, dev VM; GCP IAM.
+- **What:** Peter's 2026-10-27 prepared-inclusion handoff (SDK `af1bfc4`, IDL and fixture `d750bb4`, `working` at `3fa2f28`).
+  - **Readers:** the API already reads registry versions and schedules through the SDK's `decodeAccount`, which now accepts schemas 1 and 2. Each Epoch round binds the version whose `effectiveFrom`/`effectiveUntil` covers its opening, not the capture time. No API source change was needed.
+  - **Tests:** 162 pass, including 4 on `packages/cox/fixtures/generation/prepared-inclusion.json` (`5d81145`):
+    - Both version schemas and the schema 2 schedule decode, with the new version effective at 1793199619 after the 1793199600 capture.
+    - The market serves 32 assets with CRYPTO at class 0, and the previous methodology still lists 31.
+    - The frozen round keeps the previous version and 31 coins, and the successor uses the new version and 32.
+    - Preparing the next round binds the new version, not the previous one.
+  - **Deployed:** Cloud Run `cox-app-api-live-00041-62s` (image `cox-app-api:5d81145`) and the VM at `5d81145`, both still on pool 3; market selection unchanged.
+  - **Cloud Build:** local image builds failed on slow npm downloads, so images are now built with `gcloud builds submit` (about 1.5 minutes). Joel granted the default compute service account `529206295845-compute@developer` read access on bucket `colosseum-eox_cloudbuild` and push access (`roles/artifactregistry.writer`) on the `eox` repository. Build logs are not written to Cloud Logging; that account has no Logs Writer role.
+- **Rules for agents:** Build the API image with Cloud Build when local downloads are slow; do not widen that account's roles further without Joel.
+- **Refs:** commit `5d81145`.
+
+### 2026-10-27 · Godwin (Claude Code) · Epoch team card shows score and payout; simpler How Epoch Works
+
+- **Area:** `apps/web` (`epochs-view.tsx`, `epoch-flow.tsx`, `epoch-ticket.tsx`, `src/lib/epoch.ts`).
+- **What:**
+  - **Score first:** a user's STRK entry beat the benchmark by 0.58% and still lost 1.05 of 5 USDC, while the card showed the move in green. The Your team card now leads with the score: the backed coin's share of its basket's gains. It is final from the contract's values after the close (`scoreOf`), and a live estimate while open (`estimatedScore`). The payout and gain or loss show under it, and the benchmark move is no longer on the card.
+  - **Labels:** the pick and basket lists and the hero ranking say "Moves since the round opened", and the ticket says an entry counts from when it executes.
+  - **Redirect fix:** after an entry is sent the page goes straight to `/epochs` instead of flashing the performer step.
+  - **How Epoch Works:** three short steps (pick a performer, build your basket, get paid) at Godwin's request; the formula and refund rules are no longer in the explainer.
+- **Rules for agents:** `estimatedScore` is an estimate of the score only; never estimate a payout in the web app.
+- **Open:** Peter: with user-chosen baskets the score's denominator differs per entry, so backing a volatile coin and filling the basket with calm coins raises the score without any forecast. With one common basket the denominator cancels out of the payout. Decide before the 31 → 61 asset expansion.
+- **Refs:** commits `8f7b95e`..`764f439`.
+
+### 2026-10-28 · Peter (Codex) · Prepared pool3 signer configuration reviewed, not released
+
+- **Area:** New disabled `apps/signer/config/dev-prepared-pool3.json`; ignored release preparation only.
+- **What:** Peter selected08:00Lagos/07:00UTC28October as the next PYTH target, subject to release readiness. Prepared current pool3/config3 bindings using the existing operator, generation and source policy. Added the three runtime handoff instructions and removed legacy shared-registry activation; all program bindings remain disabled. Configuration loader,40 instruction-policy checks and four combined shapes pass. Existing identities, other roles and admin boundaries are preserved. Actual compiled protocol linkage is covered separately by the prior prepared-inclusion tests; this configuration shape test is not a live signing test.
+- **Open:** Explicit commit/build/rollout approval requested for this new configuration under repository rules. Source context staged from3fa2f28 and uploaded for preparation; no Linux build, contract upgrade, signer/publisher rollout, schedule or capture arming has occurred. Target must not override readiness or permit substituted later prices. Existing publisher stays running.
+- **Refs:** Private `.cox/prepared-inclusion-release-20261028/readiness.json`, disabled signer review and policy checks. Keep this entry separate from Alchemy/unrelated records when approved.
+
+### 2026-10-28 · Peter (Codex) · Pool3 signer privilege unions corrected before cutover
+
+- **Area:** Disabled pool3 signer configuration and new `apps/signer/test/prepared-pool3-policy.test.ts`; candidate only, no signing traffic switched.
+- **What:** The private generator copied an older fixture generator's default IDL writable lists instead of the already-tested prepared-handoff overrides. This omitted shared registry/batch write privileges needed by actual combined begin/handoff and finalize/activation transactions. The40 individual/four legacy-group checks did not cover these new combinations. Corrected only the three new instructions' V1 writable lists to match committed `dev-dynamic.json`; account bindings, identities, other roles and disabled state are unchanged. The unused first candidate must not receive live traffic.
+- **Verification:** New official-V1 serialization tests fail on the prior committed pool3 config and pass after correction. They cover combined begin+handoff(+prices), handoff pages and finalize+activation, default-disabled rejection, writable-methodology rejection and wrong-pool rejection. All101 signer tests and TypeScript checking pass. Actual state/ABI validation remains covered separately by the compiled running-services rehearsal and dynamic linkage tests.
+- **Rules for agents:** Deriving per-instruction writable permissions from IDL alone is insufficient for combined V1 messages; reuse the reviewed privilege unions and test the exact producer groups for every deployment binding. Do not route to the initial1fa5249 candidate. New source commit approval is requested; Linux compilation and the reviewed Basic buffer remain independent and reusable. No live program, publisher, market or schedule changed.
+- **Refs:** Private `.cox/prepared-inclusion-release-20261028/signer-old-policy-regression.log`, `signer-corrected-tests.log`; approved templatef535519. This entry remains uncommitted pending approval.
+
+### 2026-10-28 · Peter (Codex) · Accepted-batch position capacity remains resumable
+
+- **Area:** Basic dynamic allocation, native publisher, signer linkage and compiled regression tests.
+- **What:** Found that only the first 16 queued requests were prepared before acceptance; later owners could need larger position storage after inclusion. Allows validated position-only bounded growth during accepted batches, clamps concurrent growth to the required allocation and makes completed growth retry-safe. Pool, batch and sealed methodology resizing remain forbidden during acceptance.
+- **Rules for agents:** Prepare capacity for each queued request page, including accepted batches. Preserve financial bytes and cursor; do not bypass owner/PDA checks or introduce idle polling.
+- **Open:** Source approval and committed release are still required; no live program, signer route, publisher or schedule was changed by this fix.
+- **Refs:** `apps/cox-publisher/README.md`; compiled regression `position_storage_growth_during_an_accepted_batch_preserves_financial_state`. Native 248, compiled Basic 66, compiled Epoch 23 and signer 102 tests pass; signer TypeScript check passes.
+
+### 2026-10-28 · Godwin (Claude Code) · Epoch entries report wins and losses; entry details sheet
+
+- **Area:** `apps/web` (`src/components/epochs-view.tsx`, `src/lib/epoch.ts`); Vercel project `cox-web`.
+- **What:** At Godwin's request, a losing Epoch entry no longer reads as a payout.
+  - **Card:** Stake, Payout and Result. Payout is only the amount above the stake, so a loss shows 0.00. The badge is Won or Lost (with "· withdrawn" once withdrawn). Stake left from a loss is labelled as such, and the withdraw button names the amount.
+  - **Details sheet:** clicking a card opens:
+    - the result and its percentage of the stake;
+    - stake, entry fee, amount into the pot, score, payout and amount left to withdraw;
+    - when the entry was made and started counting, and the round pot;
+    - the basket's moves since the entry started.
+  - **Your team card:** shows Payout and Result the same way. It always shows the latest entry in the current round; clicking an entry card no longer switches it.
+  - **Shared calculation:** `lotOutcome` in `src/lib/epoch.ts` gives money back, payout and result for every view.
+  - **Verified:** 157 web tests and the type check pass. The sheet was seen in a browser with sample entries only.
+  - **Deployed:** `fc886ee` to production at <https://getrelative.trade> (`cox-q10lthxdv-gef-228639f6`).
+- **Rules for agents:** "Payout" in the web app means winnings above the stake, never the amount returned. Use `lotOutcome` rather than recomputing it. The money left from a loss is still withdrawn with `epoch-withdraw`.
+- **Open:** Not checked with a connected wallet. "Into the pot" is shown to 2 decimals, so a 10 USDC stake reads 10.00, not 9.998.
+- **Refs:** commit `fc886ee`.
+
+### 2026-10-28 · Joel (Claude Code) · Preview history kept across asset list changes
+
+- **Area:** `apps/app-api` (`src/cox/preview-history.ts`), `packages/app-api`; Cloud Run `cox-app-api-live`, dev VM.
+- **What:** Peter's 2026-10-28 email: after PYTH joined, `GET /v1/preview/history` dropped every point from before the change, because it served only points that carried the whole current list.
+  - **Fix:** older points are now served with their own `assets` (the current assets they carry, in current order) and `prices` and `references` to match. Points that cover the whole current list have no `assets` field, so the response shape is unchanged for them. PYTH starts at its first real record; nothing is filled before it. The benchmark runs straight through. The Epoch history route is unchanged (`2b1dfdd`).
+  - **Tests:** a 31-to-32 regression test and an updated earlier-methodology test both fail on the old code. All other API tests pass. The fixture provenance test cannot run on Joel's machine at present, because Windows refuses to start the local `cox.exe` ("Permission denied"); nothing in the fixture changed.
+  - **Deployed:** Cloud Run `cox-app-api-live-00042-42q` (image `cox-app-api:2b1dfdd`, built with Cloud Build) and the VM at `2b1dfdd`, both still on pool 3.
+  - **Verified on both:** the last 24 hours at 300-second steps return 102 points on the 31-asset list (none with PYTH), then 186 on all 32. The VM was still loading older points from the bucket when checked (45 at that time). Status fresh, feed healthy, adoption current, trading open.
+- **Rules for agents:** Never pad a missing asset with a value. Read `point.assets ?? history.assets` when lining up a point's values.
+- **Open:** Godwin: `historyEstimates` in `apps/web/src/lib/estimate.ts` skips any point whose arrays are shorter than `history.assets`, so the web charts still restart at the change until it reads `point.assets`. It does not break on the new field.
+- **Refs:** commit `2b1dfdd`, `apps/app-api/README.md` (Live previews).
+
+### 2026-10-29 · Joel (Claude Code) · Live API unstuck after PYTH; history read by each point's own asset list
+
+- **Area:** `apps/app-api` (`src/cox/publication-archive.ts`), `apps/web` (`src/lib/estimate.ts`); Cloud Run `cox-app-api-live`, dev VM.
+- **What:**
+  - **Stuck API:** after PYTH joined, the pool's publication account grew from 8,192 to 16,384 bytes. The API's archive reader accepted only 8,192, refused publications 49 onward with "fails its account hash" and kept serving publication 48, from before PYTH. So `/v1/assets` gave PYTH no price and every page showed the market as of 28 Oct 07:00 UTC.
+  - **Fix:** the reader accepts the program's sizes, 8,192 up to the 256-class size (40,960 bytes) in 8 KiB steps, the same rule as the publisher's archive (`be6b9ad`). A test covers 16 KiB and 40 KiB accounts and refuses 12 KiB and 48 KiB; it fails on the old code. The real archived publications 48, 49 and 72 read correctly.
+  - **Deployed:** Cloud Run `cox-app-api-live-00043-l9t` (image `cox-app-api:be6b9ad`) and the VM at `be6b9ad`. Both serve publication 73 with PYTH priced. The first VM deploy dropped during `pnpm install` and was rerun at once.
+  - **Web charts:** `historyEstimates` now reads `point.assets ?? history.assets`, so points from before an asset joined are kept with their own assets and the new asset is never filled (`ead557e`). 158 web tests pass. Not deployed to Vercel.
+  - **Sizes at 247 assets:** the in-memory preview history (one hour of seconds, seven days of minutes) measures about 300 MB, against 45 MB at 32 assets, on a 1 GiB instance. A 1,440-step history response is about 1.5 MB today and about 11 MB at 247 assets; the web app's ranges ask for 167 to 288 steps.
+- **Rules for agents:** never assume a fixed size for the publication or batch account; it grows with the class count.
+- **Open:** Godwin: deploy `ead557e` to Vercel before the 11:00 UTC inclusion, or charts restart again there. Joel: check memory and adoption on both APIs after 11:00.
+- **Refs:** commits `be6b9ad`, `ead557e`.
+
+### 2026-10-29 · Godwin (Claude Code) · Web app: logos for every asset, coins sorted by market cap, solid status banner
+
+- **Area:** `apps/web` (`src/lib/coingecko-ids.json`, `src/lib/coingecko-match.ts`, `scripts/coingecko-ids.ts`, `src/lib/data.ts`, `src/lib/popularity.ts`, `src/components/status-banner.tsx`, `src/lib/market.ts`); Vercel project `cox-web`.
+- **What:** At Godwin's request.
+  - **Charts:** Joel's `ead557e` (history read by each point's own asset list) is deployed.
+  - **Banner:** the market status shows as a solid purple bar (`#8338EC`, white text) for Delayed and Incident, red for Halted and Paused, with a warning icon and one line. The `unavailable` gate now reads "Trading is paused while settlement catches up. Withdrawals still work."
+  - **Logos:** only the original 31 coins had a CoinGecko id, so 216 new assets showed a letter. Ids now live in `src/lib/coingecko-ids.json` (246 of 247). `pnpm --filter @eox/web logos:ids` matches new assets by ticker and keeps a coin only when its CoinGecko price is within 20% of the live preview price; existing ids are never changed. CLOUD (`sanctum-2`) and GNS (`gains-network`) were added by hand; SIREN has no confident match and keeps its letter. The server still asks CoinGecko for images once a day, now in batches of 250 ids.
+  - **Popularity:** the same daily request returns each coin's market-cap rank (`getCoinInfo` replaces `getLogos`). Markets, the Swap coin picker and the Epoch performer picker list coins by that rank; unranked coins come last in API order.
+  - **Verified:** 168 web tests and the type check pass. On production, Markets shows 246 CoinGecko logos with none broken, starting BTC, ETH, BNB, XRP, SOL.
+  - **Deployed:** `0afe501` to production at <https://getrelative.trade> (`cox-gvz2ggzba-gef-228639f6`).
+- **Rules for agents:** Never add a CoinGecko id from the ticker alone; check its price against the live preview, as `logos:ids` does. The Epoch basket step keeps its move-based order, because that order also picks the default basket; do not sort it by popularity.
+- **Open:** SIREN's logo. When Peter adds assets, someone runs `logos:ids` and commits the result. Joel: a logo and full name on `/v1/assets` would still replace this list.
+- **Refs:** commits `05cbb61`, `7020d5a`, `0afe501`; `apps/web/README.md` (Coin logos).
+
+### 2026-11-09 · Godwin (Claude Code) · Web app sizes each Epoch basket from basketSize; deployed
+
+- **Area:** `apps/web` (`src/lib/epoch.ts`, `epoch-flow.tsx`, `epoch-picks.tsx`, `epoch-ticket.tsx`, Epoch page and landing copy, README), `packages/app-api` (`Epoch.basketSize`); Vercel project `cox-web`.
+- **What:** Peter's 8 Nov request: new rounds take the backed coin plus 10 comparison coins (`basketSize: 11`); older rounds keep 30.
+  - **Implementation:** written from Peter's email. His `epoch-11-web.patch` and the reference tarball were not available to this session, so `d78e37f` was not applied.
+  - **Type:** `Epoch.basketSize?: 11 | 30` is optional. `basketSizeOf(epoch)` returns 30 when the field is missing.
+  - **Size-dependent behaviour:** the basket helpers (`defaultTeam`, `startingTeam`, `toggleMate`, `mateLocked`, `basketMode`, `basketProblem`) take the round's size, defaulting to 30. Pre-filled picks, limits, checks, the ticket and step wording follow it.
+  - **Past entries:** they keep their own stored baskets.
+  - **Verified:** 173 web tests (5 new), the web and API type checks, and `next build --webpack` pass.
+    - **11 coins:** checked locally with a temporary override marking the live 247-asset round open (removed before commit). The basket pre-filled 10 of 10, the other 237 were locked, the ticket read "BTC + 10", and a swap worked.
+    - **No `basketSize`:** the round fell back to 29 + 1.
+    - **Not checked:** no entry has been signed.
+  - **Deployed:** `8ff802e` to production at <https://getrelative.trade> (`cox-lfaxq09rn-gef-228639f6`); `/`, `/epochs`, `/epochs/pick`, `/portfolio` and `/faucet` return 200.
+- **Rules for agents:** Read a round's basket size through `basketSizeOf`, never a literal 30 or 11. Do not change a stored entry's basket to the current round size.
+- **Open:**
+  - **Peter/Joel:** no round is open for entries. The 9 Nov 04:00 UTC round is past its close and still open, the 08:00 round never opened, and the API reports trading paused while settlement catches up.
+  - **Joel:** production `/markets` took 233 s on 9 Nov before this deploy; the API answered each call in about 2 s.
+  - **Vercel:** `COX_API_URL`, `EPOCHS_ENABLED` and `NEXT_PUBLIC_PRIVY_APP_ID` are set for Production only, so a preview build needs them passed in.
+- **Refs:** commits `13dc78b`, `8ff802e`.
+
+### 2026-11-21 · Joel (Claude Code) · Joel's servers shut down at Peter's request
+
+- **Area:** Cloud Run `cox-app-api-live`, `cox-app-api`, `eox-signer`; dev VM services `cox-app-api-live`, `cox-app-api`, `eox-evidence-api`.
+- **What:** Peter asked for the app to be shut down. Nothing was deleted.
+  - **Cloud Run:** all three services now accept only internal traffic, so `api`, `fixture-api` and `signer.getrelative.trade` and the Cloud Run addresses answer 404 from outside. `cox-app-api-live` has minimum instances 0. Images, settings, secrets, Firestore and buckets are unchanged.
+  - **VM:** the three API services are stopped and disabled. The VM itself still runs.
+  - **Not touched (Peter's):** `cox-publisher` was already stopped (failed); `cox-publisher-preview` and the backup timers still run.
+  - **Web:** <https://getrelative.trade/markets> now returns HTTP 500, since the API is closed (Godwin's site).
+- **Rules for agents:** To turn back on: `gcloud run services update <service> --ingress all` for each (and `--min-instances 1` for `cox-app-api-live`), then `sudo systemctl enable --now cox-app-api-live cox-app-api eox-evidence-api` on the VM. Check the publication archive covers the chain before restarting the live API.
+
+### 2026-11-21 · Joel (Claude Code) · Costs cut after the shutdown
+
+- **What:** Corrects the turn-back-on steps in Joel's 2026-11-21 "Joel's servers shut down at Peter's request" entry. At Joel's request, to cut cost:
+  - **VM:** `eox-dev` in `europe-west1-b` is stopped, which also stops Peter's preview exporter and backup timers. Its 50 GB disk and the static IP `relative-dev-vm` are kept.
+  - **Deleted:** the old stopped `eox-dev` in `us-central1-a` with its disk, the snapshot `eox-dev-move-20261010`, and the whole Artifact Registry repository `eox` (every `cox-app-api` and `signer` image).
+  - **Kept:** the Cloud Run services (internal only), buckets, Firestore and KMS keys.
+- **Rules for agents:** Turning the Cloud Run services back on now needs their images rebuilt (`apps/app-api/Dockerfile`, signer) into a new `eox` repository first. Start the VM with `gcloud compute instances start eox-dev --zone europe-west1-b`.
+- **Open:** Remaining monthly cost: the 50 GB disk, the reserved IP while the VM is stopped, bucket storage and KMS key versions.
+
+### 2026-11-21 · Joel (Claude Code) · VM static IP released
+
+- **What:** At Joel's request, the reserved IP `relative-dev-vm` (`104.155.21.77`) is released and the stopped `eox-dev` has no external address. Supersedes the "static IP kept" line in Joel's 2026-11-21 "Costs cut after the shutdown" entry. `vm.getrelative.trade` now points at an address we no longer own.
+- **Rules for agents:** Before starting the VM again, add an external address (`gcloud compute instances add-access-config eox-dev --zone europe-west1-b`) or it cannot reach Pyth, Solana or Cloud Storage; SSH still works through IAP. Update or remove the `vm.getrelative.trade` DNS record.
+
+### 2026-11-22 · Joel (Claude Code) · Google Cloud project shut down
+
+- **What:** Peter asked for everything to be deleted, his own services included, so nothing costs money. At Joel's request the whole GCP project `colosseum-eox` is shut down (`gcloud projects delete`, state `DELETE_REQUESTED`). Billing stops at once. This removes the stopped VM `eox-dev` and its disk (database and publisher state), the Cloud Run services, all four buckets (publication history, API history, database backups, build uploads), both Firestore databases, the 7 secrets and the KMS key ring `eox-signing-dev`. Supersedes the "kept" items in Joel's 2026-11-21 shutdown, cost-cut and IP entries.
+- **Rules for agents:** It can be restored with `gcloud projects undelete colosseum-eox` until about 2026-12-22; after that it is gone for good. Nothing in this repository was deleted.
+- **Open:** Outside Google Cloud and not touched: Peter's Cloudflare Worker `relative-service-gateway` and the `getrelative.trade` DNS records, the Alchemy plan, and Godwin's Vercel project `cox-web`.

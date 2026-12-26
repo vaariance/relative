@@ -16,8 +16,11 @@ const PROGRAM: Array<[RegExp, string]> = [
   [/\bPaused\b/, "Trading is paused for the moment. Nothing was sent."],
   [/\bHalted\b/, "Trading is halted for now. You can still cancel pending requests and refund deposits."],
   [/InvalidCollateral/, `This wallet's ${COLLATERAL.symbol} is not the token the pool uses.`],
+  [/"Custom":1\}/, "Not enough SOL or collateral in your wallet. Get more on the Faucet page."],
   [/AccountNotInitialized|AccountNotFound|user_token|insufficient funds|insufficient lamports|0x1\b/i, `Your wallet does not have enough ${COLLATERAL.symbol}, or has no devnet SOL to pay the network fee. You can get both on the Faucet page.`],
   [/blockhash|expired/i, "That took too long and timed out. Nothing moved. Please try again."],
+  [/EntryLimit/, "This Epoch is full and takes no more entries."],
+  [/WrongPhase/, "This Epoch is not taking entries right now."],
   [/nonce|already in use/i, "Someone else's request landed at the same moment. Please press the button again."],
 ];
 
@@ -26,8 +29,18 @@ const CODES: Record<string, string> = {
   UNAVAILABLE: "We could not reach the service. Check your connection and try again.",
   RATE_LIMITED: "Too many requests in a short time. Please wait a moment and try again.",
   UNKNOWN_WALLET: "This wallet has no activity here yet.",
+  TRADING_CLOSED: "Trading is not open right now, so nothing was sent.",
   NO_PUBLICATION: "The market has not published yet. Please try again shortly.",
+  UNKNOWN_EPOCH: "That Epoch could not be found. Please reload the page.",
+  NOT_CONFIGURED: "Epochs are not available right now.",
   INTERNAL_ERROR: "Something went wrong on our side. Nothing was sent. Please try again.",
+  FAUCET_DISABLED: "Test token claims are closed right now.",
+  CHALLENGE_INVALID: "The signed message expired or was already used. Please press the button again.",
+  FAUCET_COOLDOWN: "This wallet already claimed in the last 24 hours.",
+  FAUCET_LIMITED: "The faucet's daily limit has been reached. Please try again later.",
+  FAUCET_BUSY: "Your last claim is still confirming. Please wait a moment.",
+  FAUCET_EMPTY: "The faucet is empty right now. Please tell the team.",
+  FAUCET_UNAVAILABLE: "The faucet could not send right now. Nothing moved. Please try again shortly.",
 };
 
 const FALLBACK = "That did not go through, and nothing was sent. Please try again.";

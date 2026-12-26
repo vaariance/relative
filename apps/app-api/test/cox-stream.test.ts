@@ -27,7 +27,7 @@ class MemorySource implements CoxSource {
   feeVersion = "0";
 
   async deployment() {
-    return { origin: "live" as const, network: "test", program: null, poolId: "1", poolAddress: null, collateralMint: null, collateralDecimals: 6, testCollateral: true as const, transferRule: "COX/TRANSFER/MVP-0" as const, methodology: { digest: null, label: "x", status: "sealed" as const, assetCount: 0 }, fixtureSource: null };
+    return { origin: "live" as const, network: "test", program: null, poolId: "1", poolAddress: null, collateralMint: null, collateralDecimals: 6, secondaryCollateralMint: null, testCollateral: true as const, transferRule: "COX/TRANSFER/MVP-0" as const, methodology: { digest: null, label: "x", status: "sealed" as const, assetCount: 0 }, mode: "minute" as const, publicationIntervalSeconds: 60, tradingOpensAt: null, cryptoClass: null, generation: null, fixtureSource: null };
   }
 
   async status(now: number): Promise<CoxStatus> {
@@ -35,7 +35,7 @@ class MemorySource implements CoxSource {
     return {
       asOf: now, latestSequence: latest.identity.sequence, latestBatch: latest.identity.batch, latestCutoff: latest.identity.cutoff, ageSeconds: now - latest.identity.cutoff,
       missedCutoffs: 0, state: "fresh", executing: false, monitor: null, reconciliation: null,
-      fees: { policy: "COX/FEES/V1", migrated: true, active: { version: this.feeVersion, bps: 0, cap: "0" }, scheduled: null, committed: "0" }, currentBatch: null,
+      fees: { policy: "COX/FEES/V1", migrated: true, active: { version: this.feeVersion, bps: 0, cap: "0" }, scheduled: null, committed: "0" }, currentBatch: null, trading: { open: true, gate: "open", lifecycle: "active" as const, opensAt: null },
     };
   }
 
@@ -47,8 +47,16 @@ class MemorySource implements CoxSource {
     return { label: "x", methodologyDigest: null, members: [] };
   }
 
-  async publications() {
-    return this.published;
+  async latest() {
+    return this.published.at(-1) ?? null;
+  }
+
+  async publication(sequence: number) {
+    return this.published[sequence] ?? null;
+  }
+
+  async publications(_now: number, after: number | null, limit: number) {
+    return this.published.slice(after === null ? 0 : after + 1).slice(0, limit);
   }
 
   async portfolio(owner: string): Promise<Portfolio | null> {
@@ -120,6 +128,17 @@ describe("live stream", () => {
     source.feeVersion = "1";
     await until(() => events.filter((e) => e.type === "status").length === 3);
     expect(events.at(-1)).toMatchObject({ type: "status", data: { fees: { active: { version: "1" } } } });
+    subscription.close();
+  });
+
+  it("starts a stream without a cursor at the latest publication instead of replaying history", async () => {
+    const source = new MemorySource();
+    const client = createCoxApiClient({ baseUrl: await serve(source) });
+    const events: CoxStreamEvent[] = [];
+    const subscription = client.subscribe({}, (event) => events.push(event));
+    await until(() => events.some((e) => e.type === "publication"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events.filter((e) => e.type === "publication").map((e) => (e.type === "publication" ? e.data.sequence : -1))).toEqual([2]);
     subscription.close();
   });
 

@@ -1,7 +1,8 @@
 import "server-only";
 import { FIXTURE_DEMO_WALLET } from "./config";
+import { chunk } from "./coingecko-match";
 import { COINGECKO_IDS } from "./logos";
-import { type CoxAsset, type CoxDeployment, type CoxStatus, type CryptoComposition, type Portfolio, type Publication, CoxApiError, createCoxApiClient } from "@eox/app-api";
+import { type CoxAsset, type CoxDeployment, type CoxStatus, type CryptoComposition, type EpochOverview, type Portfolio, type Preview, type Publication, CoxApiError, createCoxApiClient } from "@eox/app-api";
 
 const HISTORY = 1440;
 const PAGE = 100;
@@ -27,6 +28,31 @@ export async function getDeployment(): Promise<CoxDeployment> {
 
 export async function getStatus(): Promise<CoxStatus> {
   return (await api.status()).data;
+}
+
+export async function getPreview(): Promise<Preview | null> {
+  try {
+    return (await api.preview()).data;
+  } catch {
+    return null;
+  }
+}
+
+export interface EpochsRead {
+  overview: EpochOverview;
+  fetchedAt: number;
+  fresh: boolean;
+}
+
+let lastEpochs: { overview: EpochOverview; fetchedAt: number } | null = null;
+
+export async function getEpochs(): Promise<EpochsRead | null> {
+  try {
+    lastEpochs = { overview: (await api.epochs()).data, fetchedAt: Math.floor(Date.now() / 1000) };
+    return { ...lastEpochs, fresh: true };
+  } catch {
+    return lastEpochs ? { ...lastEpochs, fresh: false } : null;
+  }
 }
 
 export async function getAssets(): Promise<CoxAsset[]> {
@@ -77,22 +103,43 @@ export async function getPublications(): Promise<Publication[]> {
 }
 
 const LOGO_SECONDS = 86400;
+const LOGO_BATCH = 250;
 
-export async function getLogos(): Promise<Record<string, string>> {
+interface CoinMarket {
+  id: string;
+  image?: string;
+  market_cap_rank?: number | null;
+}
+
+export interface CoinInfo {
+  logos: Record<string, string>;
+  ranks: Record<string, number>;
+}
+
+async function coinMarkets(ids: string[], key: string | undefined): Promise<CoinMarket[]> {
   try {
-    const ids = Object.values(COINGECKO_IDS).join(",");
-    const key = process.env.COINGECKO_API_KEY?.trim();
-    const response = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&per_page=250&ids=${ids}`, {
+    const response = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&per_page=${LOGO_BATCH}&ids=${ids.join(",")}`, {
       headers: key ? { accept: "application/json", "x-cg-demo-api-key": key } : { accept: "application/json" },
       next: { revalidate: LOGO_SECONDS },
     });
-    if (!response.ok) return {};
-    const coins = (await response.json()) as Array<{ id: string; image?: string }>;
-    const images = new Map(coins.map((coin) => [coin.id, coin.image]));
-    return Object.fromEntries(Object.entries(COINGECKO_IDS).flatMap(([assetId, id]) => (images.get(id) ? [[assetId, images.get(id) as string]] : [])));
+    if (!response.ok) return [];
+    return (await response.json()) as CoinMarket[];
   } catch {
-    return {};
+    return [];
   }
+}
+
+export async function getCoinInfo(): Promise<CoinInfo> {
+  const key = process.env.COINGECKO_API_KEY?.trim();
+  const coins = new Map((await Promise.all(chunk([...new Set(Object.values(COINGECKO_IDS))], LOGO_BATCH).map((ids) => coinMarkets(ids, key)))).flat().map((coin) => [coin.id, coin]));
+  const logos: Record<string, string> = {};
+  const ranks: Record<string, number> = {};
+  for (const [assetId, id] of Object.entries(COINGECKO_IDS)) {
+    const coin = coins.get(id);
+    if (coin?.image) logos[assetId] = coin.image;
+    if (typeof coin?.market_cap_rank === "number" && coin.market_cap_rank > 0) ranks[assetId] = coin.market_cap_rank;
+  }
+  return { logos, ranks };
 }
 
 export async function getDemoPortfolio(): Promise<Portfolio | null> {

@@ -10,7 +10,25 @@ import type {
   CoxStreamEvent,
   CryptoComposition,
   DepositInput,
+  Preview,
+  PreparePositionInput,
+  PreviewHistory,
+  PreviewPortfolio,
   DepositQuoteInput,
+  Epoch,
+  EpochEntryInput,
+  EpochLot,
+  EpochOverview,
+  EpochFinalizeEmptyInput,
+  EpochVoidInput,
+  EpochPreparation,
+  EpochPrepareInput,
+  EpochRefundInput,
+  EpochWithdrawInput,
+  FaucetChallenge,
+  FaucetClaim,
+  FaucetClaimInput,
+  FaucetStatus,
   Portfolio,
   Publication,
   RedeemInput,
@@ -107,6 +125,39 @@ export function createCoxApiClient(options: CoxApiClientOptions) {
       return get<Submission>(`transactions/${signature}`);
     },
     status: () => get<CoxStatus>("status"),
+    epochs: () => get<EpochOverview>("epochs"),
+    epoch: (opensAt: number) => {
+      if (!Number.isSafeInteger(opensAt) || opensAt <= 0) throw new CoxApiError("INVALID_REQUEST", "invalid Epoch opening time", 0);
+      return get<Epoch>(`epochs/${opensAt}`);
+    },
+    epochLots: (opensAt: number, owner: string) => {
+      if (!Number.isSafeInteger(opensAt) || opensAt <= 0) throw new CoxApiError("INVALID_REQUEST", "invalid Epoch opening time", 0);
+      if (!OWNER_PATTERN.test(owner)) throw new CoxApiError("INVALID_REQUEST", "invalid owner", 0);
+      return get<EpochLot[]>(`epochs/${opensAt}/lots?owner=${owner}`);
+    },
+    epochHistory: (opensAt: number, step: 60 | 300 = 60) => {
+      if (!Number.isSafeInteger(opensAt) || opensAt <= 0) throw new CoxApiError("INVALID_REQUEST", "invalid Epoch opening time", 0);
+      return get<PreviewHistory>(`epochs/${opensAt}/history?step=${step}`);
+    },
+    buildPreparePosition:(input: PreparePositionInput) => post<UnsignedTransaction>("transactions/prepare-position", input),
+    buildEpochEntry: (input: EpochEntryInput) => post<UnsignedTransaction>("transactions/epoch-entry", input),
+    buildEpochWithdraw: (input: EpochWithdrawInput) => post<UnsignedTransaction>("transactions/epoch-withdraw", input),
+    buildEpochRefund: (input: EpochRefundInput) => post<UnsignedTransaction>("transactions/epoch-refund", input),
+    buildEpochPrepare: (input: EpochPrepareInput) => post<EpochPreparation>("transactions/epoch-prepare", input),
+    buildEpochFinalizeEmpty: (input: EpochFinalizeEmptyInput) => post<UnsignedTransaction>("transactions/epoch-finalize-empty", input),
+    buildEpochVoid: (input: EpochVoidInput) => post<UnsignedTransaction>("transactions/epoch-void", input),
+    preview: () => get<Preview>("preview"),
+    previewHistory: (from: number, to: number, step: 1 | 60 | 300 | 3600) => get<PreviewHistory>(`preview/history?from=${from}&to=${to}&step=${step}`),
+    previewPortfolio: (owner: string) => {
+      if (!OWNER_PATTERN.test(owner)) throw new CoxApiError("INVALID_REQUEST", "invalid owner", 0);
+      return get<PreviewPortfolio>(`preview/portfolio?owner=${owner}`);
+    },
+    faucetStatus: (owner: string) => {
+      if (!OWNER_PATTERN.test(owner)) throw new CoxApiError("INVALID_REQUEST", "invalid owner", 0);
+      return get<FaucetStatus>(`faucet/status?owner=${owner}`);
+    },
+    faucetChallenge: (owner: string) => post<FaucetChallenge>("faucet/challenge", { owner }),
+    faucetClaim: (input: FaucetClaimInput) => post<FaucetClaim>("faucet/claim", input),
     assets: () => get<CoxAsset[]>("assets"),
     crypto: () => get<CryptoComposition>("crypto"),
     latestPublication: () => get<Publication>("publications/latest"),
@@ -174,6 +225,8 @@ export function createCoxApiClient(options: CoxApiClientOptions) {
             onEvent({ type, data: JSON.parse(data) as CoxStatus });
           } else if (type === "portfolio") {
             onEvent({ type, data: JSON.parse(data) as Extract<CoxStreamEvent, { type: "portfolio" }>["data"] });
+          } else if (type === "preview") {
+            onEvent({ type, data: JSON.parse(data) as Preview });
           }
         });
       })().catch((error: unknown) => {

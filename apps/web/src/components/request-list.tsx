@@ -7,6 +7,7 @@ import { formatAmount } from "@/lib/format";
 import { CRYPTO_CLASS, nameOf, toNumber, unitDigits } from "@/lib/view";
 import { useAccount } from "./account";
 import { SendButton } from "./send-button";
+import { openLogin } from "./signer";
 
 const states: Record<RequestState, { label: string; tone: string; Icon: typeof Clock; note: string | null }> = {
   queued: { label: "Queued", tone: "text-warn", Icon: Clock, note: null },
@@ -21,10 +22,14 @@ const states: Record<RequestState, { label: string; tone: string; Icon: typeof C
 
 function operationLabel(request: CoxRequest): string {
   if (request.operation === "deposit") return request.toClass === CRYPTO_CLASS ? "Swap in" : "Buy";
-  if (request.operation === "redeem") return request.fromClass === CRYPTO_CLASS ? "Swap out" : "Cash out";
+  if (request.operation === "redeem") return request.fromClass === CRYPTO_CLASS ? "Swap out" : "Sell";
   if (request.fromClass === CRYPTO_CLASS) return "Buy";
   if (request.toClass === CRYPTO_CLASS) return "Sell";
   return "Switch";
+}
+
+function unitsOf(classId: string): string {
+  return classId === CRYPTO_CLASS ? nameOf(classId) : `${classId} units`;
 }
 
 function subject(request: CoxRequest): string {
@@ -34,12 +39,12 @@ function subject(request: CoxRequest): string {
 
 function size(request: CoxRequest, decimals: number): string {
   if (request.amount !== null) return `${formatAmount(toNumber(request.amount, decimals))} ${COLLATERAL.symbol}`;
-  return `${formatAmount(toNumber(request.units ?? "0", unitDigits(decimals)))} ${nameOf(request.fromClass ?? "")}`;
+  return `${formatAmount(toNumber(request.units ?? "0", unitDigits(decimals)))} ${unitsOf(request.fromClass ?? "")}`;
 }
 
 function minimum(request: CoxRequest, decimals: number): string {
   if (request.minimumProceeds !== null && BigInt(request.minimumProceeds) > 0n) return `Min ${formatAmount(toNumber(request.minimumProceeds, decimals))} ${COLLATERAL.symbol}`;
-  if (request.minimumUnits !== null && BigInt(request.minimumUnits) > 0n) return `Min ${formatAmount(toNumber(request.minimumUnits, unitDigits(decimals)))} ${nameOf(request.toClass ?? "")}`;
+  if (request.minimumUnits !== null && BigInt(request.minimumUnits) > 0n) return `Min ${formatAmount(toNumber(request.minimumUnits, unitDigits(decimals)))} ${unitsOf(request.toClass ?? "")}`;
   return "No minimum";
 }
 
@@ -47,8 +52,8 @@ function detail(request: CoxRequest, decimals: number): string {
   const state = states[request.state];
   if (request.state === "queued") return `Fills at the next price update · ${minimum(request, decimals)}`;
   if (request.state === "filled" && request.receipt) {
-    if (request.operation === "redeem") return `Received ${formatAmount(toNumber(request.receipt.proceeds, decimals))} ${COLLATERAL.symbol}`;
-    return `Received ${formatAmount(toNumber(request.receipt.minted, unitDigits(decimals)))} ${nameOf(request.toClass ?? "")}`;
+    if (request.operation === "redeem") return `Got ${formatAmount(toNumber(request.receipt.proceeds, decimals))} ${COLLATERAL.symbol}`;
+    return `Got ${formatAmount(toNumber(request.receipt.minted, unitDigits(decimals)))} ${unitsOf(request.toClass ?? "")}`;
   }
   return state.note ?? "";
 }
@@ -60,7 +65,15 @@ export function RequestList({ classId = null, status, decimals }: { classId?: st
   const { portfolio, owner, live, loading } = useAccount();
   const all = portfolio?.requests ?? [];
   const requests = classId === null ? all : all.filter((request) => request.fromClass === classId || request.toClass === classId);
-  const empty = loading ? "Loading your requests." : live && !owner ? "Connect a wallet to see your requests." : "No requests yet.";
+  const empty = loading ? (
+    "Loading your requests."
+  ) : live && !owner ? (
+    <>
+      <button type="button" onClick={openLogin} className="cursor-pointer font-medium text-accent underline underline-offset-4 hover:opacity-80">Login</button> to Relative to see your requests.
+    </>
+  ) : (
+    "No requests yet."
+  );
   return (
     <section className="rounded-card border border-line bg-surface shadow-card">
       <h2 className="border-b border-line px-4 py-3 text-sm font-medium">Your requests</h2>
